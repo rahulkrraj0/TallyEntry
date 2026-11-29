@@ -1,0 +1,1009 @@
+"""Document Center: stored files, XML / Excel / CSV / PDF voucher imports, and report exports."""
+
+import io
+import json
+import uuid
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app.core.config import get_settings
+from tests.conftest import db_exec, uid
+from tests.data_bridge import entry, voucher
+from tests.test_bridge_integration import run, setup_company
+from tests.test_reads_inventory_reports import BASE as REPORT_BASE, VOUCHERS as REPORT_VOUCHERS
+from tests.test_reads_masters_vouchers import Ctx, VTYPES
+
+TODAY = date.today()
+D = lambda n: (TODAY - timedelta(days=n)).isoformat()  # noqa: E731
+PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n"
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+LEDGER_ROWS = [{"name": n, "parent": "Current Assets", "openingbalance": "0", "closingbalance": "0"} for n in ("Rent", "Cash", "ABC Traders", "Sales Account")]
+MASTERS = {"ledger": LEDGER_ROWS, "voucher_type": VTYPES}
+
+
+@pytest.fixture(autouse=True)
+def private_storage(tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "documents_dir", str(tmp_path / "docs"))
+    return tmp_path / "docs"
+
+
+@pytest.fixture(autouse=True)
+def active_upload_plan(api, org_id):
+    db_exec(
+        "UPDATE organization_subscriptions SET status='active', expires_at=:expires_at WHERE organization_id=:org_id",
+        expires_at=(datetime.now(timezone.utc) + timedelta(days=28)).isoformat(),
+        org_id=uid(org_id),
+    )
+
+
+def upload(ctx: Ctx, name: str, content: bytes, **form):
+    r, _ = ctx.call("POST", "/documents", files={"file": (name, content)}, data=form)
+    return r
+
+
+def ctx_for(server, api, ws_url, org_id, **data) -> Ctx:
+    return Ctx(server, api, ws_url, org_id, **data)
+
+
+# ------------------------------------------------------------------ files
+
+def test_upload_list_filter_download_delete(server, api, ws_url, org_id, private_storage):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    r = upload(ctx, "Bill 1.pdf", PDF, note="  October bill ")
+    assert r.status_code == 201, r.text
+    doc = r.json()
+    assert doc["kind"] == "pdf" and doc["filename"] == "Bill 1.pdf" and doc["size_bytes"] == len(PDF) and doc["note"] == "October bill"
+    assert doc["content_type"] == "application/pdf" and len(doc["sha256"]) == 64
+    stored = list(private_storage.iterdir())
+    assert len(stored) == 1 and stored[0].name != "Bill 1.pdf" and stored[0].suffix == ".pdf"          # generated name on disk
+
+    assert upload(ctx, "scan.png", PNG, kind="invoice").json()["kind"] == "invoice"
+    page, _ = ctx.call("GET", "/documents")
+    assert page.json()["total"] == 2 and page.json()["counts_by_kind"] == {"pdf": 1, "invoice": 1}
+    assert [d["filename"] for d in ctx.call("GET", "/documents", params={"kind": "pdf"})[0].json()["items"]] == ["Bill 1.pdf"]
+    assert [d["filename"] for d in ctx.call("GET", "/documents", params={"search": "SCAN"})[0].json()["items"]] == ["scan.png"]
+    assert ctx.call("GET", "/documents", params={"kind": "nonsense"})[0].status_code == 422
+    assert ctx.call("GET", f"/documents/{doc['id']}")[0].json()["id"] == doc["id"]
+
+    dl, _ = ctx.call("GET", f"/documents/{doc['id']}/download")
+    assert dl.status_code == 200 and dl.content == PDF
+    assert "attachment" in dl.headers["content-disposition"] and dl.headers["x-content-type-options"] == "nosniff"
+
+    assert ctx.call("DELETE", f"/documents/{doc['id']}")[0].status_code == 204
+    assert ctx.call("GET", f"/documents/{doc['id']}")[0].status_code == 404
+    assert len(list(private_storage.iterdir())) == 1                                                  # the file is gone too
+
+
+def test_uploaded_documents_expire_after_24_hours_but_recent_and_locked_files_remain(server, api, ws_url, org_id, private_storage):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    expired = upload(ctx, "expired.pdf", b"%PDF-1.4 expired").json()
+    expired_file = next(private_storage.iterdir())
+    recent = upload(ctx, "recent.pdf", b"%PDF-1.4 recent").json()
+    locked = upload(ctx, "posting.xlsx", b"PK\x03\x04" + b"x" * 24).json()
+    old = (datetime.now(timezone.utc) - timedelta(hours=25)).strftime("%Y-%m-%d %H:%M:%S.%f")
+    lock = datetime.now(timezone.utc).isoformat()
+    db_exec("UPDATE documents SET created_at=:created_at WHERE id=:id", created_at=old, id=uid(expired["id"]))
+    db_exec(
+        "UPDATE documents SET created_at=:created_at, import_state=:state WHERE id=:id",
+        created_at=old,
+        state=json.dumps({"_lock": lock}),
+        id=uid(locked["id"]),
+    )
+
+    from app.domains.documents.service import cleanup_expired_documents
+
+    assert run(cleanup_expired_documents()) == 1
+    assert ctx.call("GET", f"/documents/{expired['id']}")[0].status_code == 404
+    assert ctx.call("GET", f"/documents/{recent['id']}")[0].status_code == 200
+    assert ctx.call("GET", f"/documents/{locked['id']}")[0].status_code == 200
+    assert not expired_file.exists()
+    assert len(list(private_storage.iterdir())) == 2
+
+
+def test_document_metadata_can_be_edited_without_changing_stored_file(server, api, ws_url, org_id, private_storage):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    doc = upload(ctx, "bill.pdf", PDF, note="Old note").json()
+    update, _ = ctx.call("PATCH", f"/documents/{doc['id']}", json={
+        "filename": "November bill.pdf",
+        "note": "Reviewed",
+        "category": "Invoices",
+        "tags": ["tax", " reviewed ", "tax"],
+    })
+    assert update.status_code == 200, update.text
+    result = update.json()
+    assert result["filename"] == "November bill.pdf"
+    assert result["note"] == "Reviewed"
+    assert result["meta"]["category"] == "Invoices"
+    assert result["meta"]["tags"] == ["tax", "reviewed"]
+    assert len(list(private_storage.iterdir())) == 1
+    assert ctx.call("PATCH", f"/documents/{doc['id']}", json={"filename": "bill.exe"})[0].status_code == 422
+    cleared, _ = ctx.call("PATCH", f"/documents/{doc['id']}", json={"note": None, "tags": [], "category": ""})
+    assert cleared.status_code == 200
+    assert cleared.json()["note"] is None and "tags" not in cleared.json()["meta"] and "category" not in cleared.json()["meta"]
+
+
+def test_excel_and_csv_document_filters_are_distinct(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    csv = upload(ctx, "transactions.csv", b"Date,Voucher Type,Ledger,Debit,Credit\n2026-11-01,Journal,Cash,100,100\n")
+    workbook = upload(ctx, "transactions.xlsx", b"PK\x03\x04" + b"\x00" * 24)
+    assert csv.status_code == 201 and csv.json()["kind"] == "excel"
+    assert workbook.status_code == 201 and workbook.json()["kind"] == "excel"
+    csv_items = ctx.call("GET", "/documents", params={"kind": "excel", "extension": "csv"})[0].json()["items"]
+    xlsx_items = ctx.call("GET", "/documents", params={"kind": "excel", "extension": "xlsx"})[0].json()["items"]
+    assert [document["filename"] for document in csv_items] == ["transactions.csv"]
+    assert [document["filename"] for document in xlsx_items] == ["transactions.xlsx"]
+    assert ctx.call("GET", "/documents", params={"kind": "pdf", "extension": "csv"})[0].status_code == 422
+
+
+def test_upload_rejects_wrong_type_content_empty_unknown_and_oversize(server, api, ws_url, org_id, monkeypatch, private_storage):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    assert upload(ctx, "evil.pdf", b"MZ\x90\x00 not a pdf").status_code == 415                        # extension lies about content
+    assert upload(ctx, "pic.png", PDF).status_code == 415
+    assert upload(ctx, "bin.xml", b"<a/>\x00\x01\x02").status_code == 415                               # NUL bytes in a text file
+    assert upload(ctx, "empty.pdf", b"").status_code == 422
+    assert upload(ctx, "noext", PDF).status_code == 415
+    assert upload(ctx, "macro.exe", b"MZ").status_code == 415
+    assert upload(ctx, "a.pdf", PDF, kind="excel").status_code == 415                                   # a PDF is not an Excel import
+    assert upload(ctx, "a.pdf", PDF, kind="export").status_code == 422                                  # exports are generated, never uploaded
+    assert upload(ctx, "legacy.xls", b"\xd0\xcf\x11\xe0").status_code == 415
+    monkeypatch.setattr(get_settings(), "documents_max_upload_bytes", 1024)
+    big = upload(ctx, "big.pdf", PDF + b"x" * 2048)
+    assert big.status_code == 413 and "limit" in big.json()["detail"]
+    assert list(private_storage.iterdir()) == []                                                # nothing left behind by any rejection
+
+
+@pytest.mark.parametrize(
+    ("subscription_status", "expires_at"),
+    [
+        ("legacy", None),
+        ("pending", None),
+        ("active", (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()),
+    ],
+)
+def test_document_upload_requires_an_active_subscription(
+    server, api, ws_url, org_id, private_storage, subscription_status, expires_at
+):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    db_exec(
+        "UPDATE organization_subscriptions SET status=:status, expires_at=:expires_at WHERE organization_id=:org_id",
+        status=subscription_status,
+        expires_at=expires_at,
+        org_id=uid(org_id),
+    )
+
+    response = upload(ctx, "bill.pdf", PDF)
+
+    assert response.status_code == 402
+    assert "active subscription" in response.json()["detail"].lower()
+    assert not private_storage.exists() or list(private_storage.iterdir()) == []
+
+
+def test_duplicate_upload_is_refused_but_other_kinds_may_share_bytes(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    first = upload(ctx, "a.pdf", PDF).json()
+    again = upload(ctx, "renamed.pdf", PDF)
+    assert again.status_code == 409 and first["id"] in again.json()["detail"]
+    assert upload(ctx, "a.pdf", PDF, kind="invoice").status_code == 201            # same bytes as a scanned invoice is a different document
+    assert ctx.call("GET", "/documents")[0].json()["total"] == 2
+
+
+def test_hostile_filenames_never_touch_the_filesystem_path(server, api, ws_url, org_id, private_storage):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    r = upload(ctx, "../../etc/passwd.pdf", PDF)
+    assert r.status_code == 201 and r.json()["filename"] == "passwd.pdf"
+    from app.domains.documents.storage import clean_filename
+    assert clean_filename("a\x00b\x1f\x7f.pdf") == "ab.pdf" and clean_filename("..\\..\\x.pdf") == "x.pdf" and clean_filename("\x00") == "document"
+    assert len(clean_filename("n" * 400 + ".pdf")) == 255
+    assert all(p.parent == private_storage for p in private_storage.iterdir())
+    assert upload(ctx, "C:\\Windows\\sys.pdf", PDF + b"1").json()["filename"] == "sys.pdf"
+
+
+def test_documents_are_private_to_their_organization(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    doc = upload(ctx, "secret.pdf", PDF).json()
+    with httpx.Client(base_url=server + "/api/v1", timeout=15) as other:
+        email = f"o{uuid.uuid4().hex[:10]}@example.com"
+        assert other.post("/auth/register", json={"full_name": "Other", "organization_name": "Other Org " + uuid.uuid4().hex[:5], "email": email, "contact_phone": "9876543210", "password": "Valid-Passw0rd"}).status_code == 201
+        other.headers["Authorization"] = "Bearer " + other.cookies.get("tallyentry_token"); other.cookies.clear()
+        for method, path in (("GET", ""), ("GET", f"/{doc['id']}"), ("GET", f"/{doc['id']}/download"), ("DELETE", f"/{doc['id']}")):
+            assert other.request(method, f"/companies/{ctx.company_id}/documents{path}").status_code == 404, path
+        assert other.get(f"/companies/{ctx.company_id}/exports").status_code == 404
+    assert ctx.call("GET", f"/documents/{doc['id']}")[0].status_code == 200
+    unauth = httpx.get(server + f"/api/v1/companies/{ctx.company_id}/documents")
+    assert unauth.status_code == 401
+
+
+def test_same_company_other_document_id_and_missing_file(server, api, ws_url, org_id, private_storage):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    assert ctx.call("GET", f"/documents/{uuid.uuid4()}")[0].status_code == 404
+    assert ctx.call("GET", "/documents/not-a-uuid")[0].status_code == 422
+    doc = upload(ctx, "gone.pdf", PDF).json()
+    for p in private_storage.iterdir():
+        p.unlink()
+    assert ctx.call("GET", f"/documents/{doc['id']}/download")[0].status_code == 410
+
+
+def test_successful_document_changes_are_recorded_in_audit_log(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    uploaded = upload(ctx, "audit.pdf", PDF)
+    assert uploaded.status_code == 201
+
+    response = api.get("/audit-logs", params={"limit": 50})
+    assert response.status_code == 200, response.text
+    entries = response.json()["items"]
+    event = next(
+        entry for entry in entries
+        if entry["resource"].endswith("/documents") and entry["company_id"] == ctx.company_id
+    )
+    assert event["action"] == "POST"
+    assert event["actor_user_id"] == api.get("/auth/me").json()["user"]["id"]
+    assert event["status_code"] == 201
+
+
+# ------------------------------------------------------------------ XML import
+
+def tally_xml(*vouchers: str, extra: str = "") -> bytes:
+    return f"<ENVELOPE><BODY><DATA><TALLYMESSAGE>{extra}{''.join(vouchers)}</TALLYMESSAGE></DATA></BODY></ENVELOPE>".encode()
+
+
+def xml_voucher(number="J-1", vtype="Journal", day="20261105", dr="Rent", cr="Cash", amount="100.00", action="Create", extra="") -> str:
+    return (f'<VOUCHER VCHTYPE="{vtype}" ACTION="{action}"><DATE>{day}</DATE><VOUCHERNUMBER>{number}</VOUCHERNUMBER><NARRATION>Test</NARRATION>'
+            f"<ALLLEDGERENTRIES.LIST><LEDGERNAME>{dr}</LEDGERNAME><AMOUNT>-{amount}</AMOUNT></ALLLEDGERENTRIES.LIST>"
+            f"<ALLLEDGERENTRIES.LIST><LEDGERNAME>{cr}</LEDGERNAME><AMOUNT>{amount}</AMOUNT></ALLLEDGERENTRIES.LIST>{extra}</VOUCHER>")
+
+
+def test_xml_preview_reads_vouchers_and_flags_what_cannot_be_posted(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    stock = "<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>Widget</STOCKITEMNAME><AMOUNT>100.00</AMOUNT></ALLINVENTORYENTRIES.LIST>"
+    xml = tally_xml(xml_voucher("J-1"), xml_voucher("S-1", "Sales", extra=stock), xml_voucher("J-3", action="Cancel"),
+                    xml_voucher("J-4", amount="10.00").replace("<AMOUNT>10.00</AMOUNT>", "<AMOUNT>9.00</AMOUNT>"),
+                    extra="<LEDGER NAME='Old'><NAME>Old</NAME></LEDGER>")
+    doc = upload(ctx, "tally.xml", xml).json()
+    r, _ = ctx.call("GET", f"/documents/{doc['id']}/import/preview")
+    assert r.status_code == 200, r.text
+    p = r.json()
+    assert p["kind"] == "xml" and p["valid_count"] == 1 and p["error_count"] == 3 and p["checked_against_tally"] is False
+    ok = p["vouchers"][0]
+    assert ok["reference"] == "J-1" and ok["date"] == "2026-11-05" and ok["voucher_type"] == "Journal" and ok["total"] == "100.00" and ok["errors"] == []
+    assert ok["lines"] == [{"ledger": "Rent", "amount": "100.00", "side": "Dr", "is_party": False}, {"ledger": "Cash", "amount": "100.00", "side": "Cr", "is_party": False}]
+    assert any("stock item lines" in e for e in p["vouchers"][1]["errors"])
+    assert any("not imported" in e for e in p["vouchers"][2]["errors"])
+    assert any("does not equal" in e for e in p["vouchers"][3]["errors"])
+    assert any("master record" in w for w in p["warnings"])
+
+
+def test_xml_with_dtd_entities_or_garbage_is_refused(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    bomb = b'<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;">]><ENVELOPE>&b;</ENVELOPE>'
+    for payload, why in ((bomb, "DOCTYPE"), (b"<ENVELOPE><unclosed>", "well-formed")):
+        doc = upload(ctx, f"{why}.xml", payload).json()
+        r, _ = ctx.call("GET", f"/documents/{doc['id']}/import/preview")
+        assert r.status_code == 422 and why.lower() in r.json()["detail"].lower() or "DOCTYPE" in r.json()["detail"], r.text
+
+
+def test_xml_in_utf16_with_tally_invalid_char_references(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    text = tally_xml(xml_voucher("J-1").replace("<NARRATION>Test</NARRATION>", "<NARRATION>A&#4;B</NARRATION>")).decode()
+    doc = upload(ctx, "u16.xml", b"\xff\xfe" + text.encode("utf-16-le")).json()
+    p = ctx.call("GET", f"/documents/{doc['id']}/import/preview")[0].json()
+    assert p["valid_count"] == 1 and p["vouchers"][0]["narration"] == "AB"
+
+
+def test_import_preview_rejects_documents_that_are_not_importable(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    pdf = upload(ctx, "a.pdf", PDF).json()
+    assert ctx.call("GET", f"/documents/{pdf['id']}/import/preview")[0].status_code == 422
+    assert ctx.call("POST", f"/documents/{pdf['id']}/import/post", json={})[0].status_code == 422
+
+
+def test_pdf_invoice_parser_groups_pages_keeps_repeated_items_and_matches_company_gstin():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+
+    seller_gstin = "23AFIFS0964A1ZB"
+    buyer_gstin = "09CGCPJ8826R1ZJ"
+    header = f"""GSTIN : {seller_gstin}
+TAX INVOICE
+SHREE SHARDA GARMENTS
+Invoice No. : 2607
+Dated : 23-11-2026
+Place of Supply : Uttar Pradesh (09)  Station : Khalilabad
+Billed to :                           Shipped to :
+TEZAS GARMENTS                        TEZAS GARMENTS
+GSTIN / UIN : {buyer_gstin}         GSTIN / UIN : {buyer_gstin}
+S.N. Description of Goods  HSN/SAC Qty. Unit List Price Discount Price Amount
+"""
+    page_one = header + "1. SALWAR SUIT 620429 1.00 Pcs. 100,000.00 0.00 % 100,000.00 100,000.00\n"
+    page_two = header + """2. SALWAR SUIT 620429 2.00 Pcs. 100,000.00 0.00 % 100,000.00 200,000.00
+Less : Discount @ 10.00 % 30,000.00
+Add : IGST @ 5.00 % 13,500.00
+Less : Rounded Off (-) 0.50
+Grand Total 3.00 Pcs. Rs 2,83,499.50
+"""
+
+    sales = parse_invoice_pdf_pages([page_one, page_two], "test", seller_gstin).vouchers[0]
+    assert (sales.voucher_type, sales.date.isoformat(), sales.reference, sales.party, sales.gstin) == (
+        "Sales", "2026-11-23", "2607", "TEZAS GARMENTS", buyer_gstin,
+    )
+    assert len(sales.inventory) == 2
+    assert [item.stock_item for item in sales.inventory] == ["SALWAR SUIT", "SALWAR SUIT"]
+    assert [item.direction for item in sales.inventory] == ["out", "out"]
+    assert sales.inventory[0].hsn_code == "620429"
+    assert sales.inventory[0].unit == "Pcs" and sales.inventory[1].amount == Decimal("200000.00")
+    assert [(line.ledger, line.amount, line.is_debit) for line in sales.lines] == [
+        ("Sales Account", Decimal("300000.00"), False),
+        ("Discount Allowed", Decimal("30000.00"), True),
+        ("Output IGST", Decimal("13500.00"), False),
+        ("Round Off", Decimal("0.50"), True),
+        ("TEZAS GARMENTS", Decimal("283499.50"), True),
+    ]
+    assert sales.errors == []
+    assert sales.debit == sales.credit == Decimal("313500.00")
+    assert sales.invoice_total == Decimal("283499.50")
+
+    purchase = parse_invoice_pdf_pages([page_one, page_two], "test", buyer_gstin).vouchers[0]
+    assert purchase.voucher_type == "Purchase" and purchase.party == "SHREE SHARDA GARMENTS"
+    assert purchase.supplier_reference == "2607" and purchase.inventory[0].direction == "in"
+    assert purchase.errors == [] and purchase.debit == purchase.credit == Decimal("313500.00")
+    assert purchase.invoice_total == Decimal("283499.50")
+
+
+def test_pdf_invoice_parser_supports_tally_print_invoice_layout():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+
+    seller_gstin = "09CXJPK6859F1ZW"
+    buyer_gstin = "09IXCPS4067N1ZK"
+    page = f"""Tax Invoice
+Invoice No.                 Dated
+M/S RADHEY KISHAN TRADERS   637              23-Nov-26
+GSTIN/UIN: {seller_gstin}
+Buyer (Bill to)
+Aarti Vastralay
+GSTIN/UIN: {buyer_gstin}
+Sl No. Description of Goods HSN/SAC Quantity Rate per Disc. % Amount
+1 BABY SUIT 620429 150 PCS 118.00 PCS 17,700.00
+2 T.SHIRT ART NO.101/DAUNSHOLDER 610990 124 PCS 165.00 PCS 20,460.00
+CGST 954.00
+SGST 954.00
+Total 274 PCS Rs 40,068.00
+"""
+
+    purchase = parse_invoice_pdf_pages([page], "invoice.pdf", buyer_gstin).vouchers[0]
+
+    assert (purchase.voucher_type, purchase.date.isoformat(), purchase.reference) == (
+        "Purchase", "2026-11-23", "637",
+    )
+    assert purchase.party == "M/S RADHEY KISHAN TRADERS"
+    assert purchase.gstin == seller_gstin
+    assert [(item.stock_item, item.quantity, item.unit, item.rate, item.amount) for item in purchase.inventory] == [
+        ("BABY SUIT", Decimal("150"), "Pcs", Decimal("118.00"), Decimal("17700.00")),
+        ("T.SHIRT ART NO.101/DAUNSHOLDER", Decimal("124"), "Pcs", Decimal("165.00"), Decimal("20460.00")),
+    ]
+    assert purchase.invoice_total == Decimal("40068.00")
+    assert [(line.ledger, line.amount) for line in purchase.lines] == [
+        ("Purchase Account", Decimal("38160.00")),
+        ("Input CGST", Decimal("954.00")),
+        ("Input SGST", Decimal("954.00")),
+        ("M/S RADHEY KISHAN TRADERS", Decimal("40068.00")),
+    ]
+    assert purchase.errors == []
+
+
+def test_pdf_invoice_parser_supports_two_cement_invoices_with_three_decimal_amounts():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+
+    seller_gstin = "09AACHP1748N1ZP"
+    buyer_gstin = "09BADPG1416J1ZY"
+
+    def page(number: str, date_text: str) -> str:
+        return f"""TAX INVOICE
+Original For Recipient
+Invoice No. e-Way Bill No. Dated
+AGRAWAL FERTILIZERS  {number} {date_text}
+GSTIN/UIN: {seller_gstin}
+Consignee (Ship to)
+Goswami Khad Bhandar
+GSTIN/UIN: {buyer_gstin}
+Sl Description of Goods HSN/SAC Quantity Rate Rate per Amount
+1 Cement Ultratech 25232930 200.00 BAG 335.000 283.898 BAG 56,779.600
+CGST 5,110.164
+SGST 5,110.164
+Total 200.00 BAG Rs 67,000.000
+"""
+
+    result = parse_invoice_pdf_pages(
+        [page("506/AF/CEM", "12-Oct-26"), page("527/AF/CEM", "29-Oct-26")],
+        "cement.pdf",
+        buyer_gstin,
+    )
+
+    assert [(v.date.isoformat(), v.reference, v.party, v.invoice_total) for v in result.vouchers] == [
+        ("2026-10-12", "506/AF/CEM", "AGRAWAL FERTILIZERS", Decimal("67000.00")),
+        ("2026-10-29", "527/AF/CEM", "AGRAWAL FERTILIZERS", Decimal("67000.00")),
+    ]
+    for voucher in result.vouchers:
+        assert len(voucher.inventory) == 1
+        assert voucher.inventory[0].rate == Decimal("283.8980")
+        assert voucher.inventory[0].amount == Decimal("56779.60")
+        assert voucher.errors == []
+
+
+def test_pdf_invoice_parser_supports_supplier_invoice_without_hsn_column():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+
+    buyer_gstin = "14BPVPG0370J1ZR"
+    supplier_gstin = "07AABFS5465N1ZP"
+    page = f"""INVOICE
+Invoice No. Dated
+SHIV SHANKAR TRADER
+MAKHRELUI VILLAGE/SENAPATI BAZAAR, 174 26-Oct-26
+GSTIN/UIN: {buyer_gstin}
+Consignee (Ship to)
+SHIV SHANKAR TRADER
+Supplier (Bill from)
+SINGLA PLASTICS
+GSTIN/UIN: {supplier_gstin}
+Sl Description of Goods and Services Quantity Rate per Disc. % Amount
+1 SCHOOL SHOE ART NO a-1 4*6 108.00 PRS 135.00 PRS 14,580.00
+2 SCHOOL SHOE ART NO a-1 7*8/7*9 90.00 PRS 160.00 PRS 14,400.00
+3 SCHOOL SHOE ART NO D-4 8*10 5% 96.00 PRS 110.00 PRS 10,560.00
+4 SCHOOL SHOE ART NO D-4 11*13 5% 96.00 PRS 115.00 PRS 11,040.00
+5 SCHOOL SHOE ART NO D-4 1*3 5% 126.00 PRS 125.00 PRS 15,750.00
+6 SCHOOL SHOE ART NO D-4 4*6 5% 144.00 PRS 135.00 PRS 19,440.00
+85,770.00
+Less : Discount -4.76 % -4,082.65
+IGST 4,084.37
+RO 0.28
+Total 660.00 PRS Rs 85,772.00
+"""
+
+    purchase = parse_invoice_pdf_pages([page], "supplier.pdf", buyer_gstin).vouchers[0]
+
+    assert (purchase.voucher_type, purchase.date.isoformat(), purchase.reference) == (
+        "Purchase", "2026-10-26", "174",
+    )
+    assert purchase.party == "SINGLA PLASTICS" and purchase.gstin == supplier_gstin
+    assert len(purchase.inventory) == 6
+    assert [item.stock_item for item in purchase.inventory[:3]] == [
+        "SCHOOL SHOE ART NO a-1 4*6",
+        "SCHOOL SHOE ART NO a-1 7*8/7*9",
+        "SCHOOL SHOE ART NO D-4 8*10 5%",
+    ]
+    assert purchase.invoice_total == Decimal("85772.00")
+    assert purchase.errors == []
+
+
+def test_pdf_invoice_parser_supports_service_invoice_tables():
+    from app.domains.documents.parsers import _pdf_service_rows, parse_invoice_pdf_pages
+
+    seller_gstin = "09CLVPD6093E1ZN"
+    buyer_gstin = "06AAACH7467D2ZN"
+    page = f"""Tax Invoice
+Invoice Number :- UP17SA0126F00012 Invoice Date :- 17/10/2026
+Legal Name : ATUL ENTERPRISES  Legal Name : HONDA MOTORCYCLE & SCOOTER INDIA PVT. LTD
+GSTIN No : {seller_gstin} GSTIN No : {buyer_gstin}
+Description of Service SAC Taxable Amount SGST CGST IGST Total Amount
+Total Invoice Amount 1722.80
+"""
+    table = [
+        ["Description of Service", "SAC", "Is Service", "Taxable Amount", "SGST/UTGST", None, "CGST", None, None, "IGST", None, "Total Amount"],
+        [None, None, "Yes/No", None, "Rate%", "Amount", "Rate%", "Amount", None, "Rate%", "Amount", None],
+        ["FSC CLAIM LABOUR COST FOR THE PERIOD 30/09/2026 TO 15/10/2026", "998729", "Yes", "1460.00", "", "0.00", "", "0.00", None, "18", "262.80", "1722.80"],
+        ["Total Invoice Amount", None, None, None, None, None, None, None, None, None, None, "1722.80"],
+    ]
+    services = [_pdf_service_rows([table])]
+
+    purchase = parse_invoice_pdf_pages(
+        [page],
+        "service.pdf",
+        buyer_gstin,
+        service_rows=services,
+    ).vouchers[0]
+
+    assert purchase.voucher_type == "Purchase" and purchase.party == "ATUL ENTERPRISES"
+    assert purchase.date.isoformat() == "2026-10-17"
+    assert purchase.invoice_total == Decimal("1722.80")
+    assert [(line.ledger, line.amount, line.is_debit) for line in purchase.lines] == [
+        ("Purchase Account", Decimal("1460.00"), True),
+        ("Input IGST", Decimal("262.80"), True),
+        ("ATUL ENTERPRISES", Decimal("1722.80"), False),
+    ]
+    assert purchase.inventory == [] and purchase.errors == []
+
+
+def test_pdf_invoice_parser_requires_direction_when_company_gstin_does_not_match():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+
+    page = """GSTIN : 23AFIFS0964A1ZB
+TAX INVOICE
+SHREE SHARDA GARMENTS
+Invoice No. : 2607
+Dated : 23-11-2026
+Billed to :
+TEZAS GARMENTS
+GSTIN / UIN : 09CGCPJ8826R1ZJ
+S.N. Description of Goods  HSN/SAC Qty. Unit List Price Discount Price Amount
+1. SALWAR SUIT 620429 1.00 Pcs. 100.00 0.00 % 100.00 100.00
+Grand Total 1.00 Pcs. Rs 100.00
+"""
+    draft = parse_invoice_pdf_pages([page], "test", "27AAECS1234F1Z5").vouchers[0]
+    assert any("Choose Sales or Purchase" in error for error in draft.errors)
+    chosen = parse_invoice_pdf_pages([page], "test", "27AAECS1234F1Z5", "Sales").vouchers[0]
+    assert chosen.voucher_type == "Sales" and not any("Choose Sales or Purchase" in error for error in chosen.errors)
+
+
+def test_pdf_invoice_parser_explains_scanned_pdf_limitation():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+    from app.domains.documents.storage import DocumentError
+
+    with pytest.raises(DocumentError, match="Scanned or image-only PDFs"):
+        parse_invoice_pdf_pages([""], "test")
+
+
+# ------------------------------------------------------------------ Excel / CSV import
+
+def make_xlsx(rows) -> bytes:
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    for r in rows:
+        ws.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+HEADER = ["Date", "Voucher Type", "Voucher No", "Ledger", "Debit", "Credit", "Narration"]
+
+
+def test_xlsx_preview_groups_rows_into_vouchers_and_validates(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    rows = [HEADER,
+            [date(2026, 11, 5), "Journal", "J1", "Rent", 100.10, None, "Office rent"], [date(2026, 11, 5), "Journal", "J1", "Cash", None, 100.10, None],
+            ["06-11-2026", "Journal", "J2", "Rent", "1,000.50", None, None], ["06-11-2026", "Journal", "J2", "Cash", None, "1,000.50", None],
+            ["07-11-2026", "Journal", "J3", "Rent", 5, None, None], ["07-11-2026", "Journal", "J3", "Cash", None, 4, None],
+            ["not a date", "Journal", "J4", "Rent", 5, None, None], ["not a date", "Journal", "J4", "Cash", None, 5, None]]
+    doc = upload(ctx, "books.xlsx", make_xlsx(rows)).json()
+    assert doc["kind"] == "excel"
+    p = ctx.call("GET", f"/documents/{doc['id']}/import/preview")[0].json()
+    assert [v["reference"] for v in p["vouchers"]] == ["J1", "J2", "J3", "J4"] and p["valid_count"] == 2 and p["error_count"] == 2
+    assert p["vouchers"][0]["total"] == "100.10" and p["vouchers"][0]["narration"] == "Office rent" and p["vouchers"][0]["date"] == "2026-11-05"
+    assert p["vouchers"][1]["total"] == "1000.50" and p["vouchers"][1]["date"] == "2026-11-06"                       # day-first text dates, thousands separators
+    assert any("does not equal" in e for e in p["vouchers"][2]["errors"]) and any("Date" in e for e in p["vouchers"][3]["errors"])
+
+
+def test_tax_invoice_form_workbook_parses_sales_and_multiple_business_purchase_sections():
+    from app.domains.documents.parsers import parse_sheet
+
+    def row(**cells):
+        values = [None] * 17
+        for column, value in cells.items():
+            values[ord(column) - ord("A")] = value
+        return values
+
+    header = row(A="Name and address of", C="GSTIN", D="Taxinvoice No.", E="Date of Tax", G="HSN CODE",
+                 H="Quantity / Measure", I="Taxable value of goods", J="Amount IGST", K="Amount CGST",
+                 L="Amount SGST", M="Total amount of taxinvoice")
+    rows = [
+        row(D="M/S FAIZAN TRADING"), row(A="(ii) GSTIN", B="09DHEPA2215K1ZM"),
+        row(F="SALE"), header,
+        row(A="U.P", C="B2C", D=40, E=date(2026, 10, 3), G=6111, H=592, I=24160, J=0, K=604, L=604, M=25368),
+        row(A="BIHAR", C="B2C", D=41, E=date(2026, 10, 10), G=6111, H=660, I=25800, J=1290, K=0, L=0, M=27090),
+        row(A="U.P", C="B2C", D=42, E=date(2026, 10, 17), G=6111, H=478, I=23900, J=0, K=597.5, L=597.5, M=25095),
+        row(A="BIHAR", C="B2C", D=43, E=date(2026, 10, 22), G=6111, H=3600, I=34800, J=1740, K=0, L=0, M=36540),
+        row(A="UP", C="B2C", D=44, E=date(2026, 10, 23), G=6111, H=476, I=23800, J=0, K=595, L=595, M=24990),
+        row(D="M/S Rijavan And Sons"), row(A="(ii) TIN", C="09BTPPR6399A1ZZ"),
+        row(F="PURCHASE"), header,
+        row(A="SHIVANSHI KNITWEARS", C="03BDZPG1514L1ZF", D="TI/26-27/118", E=date(2026, 10, 13),
+            I=42840, J=2142, K=0, L=0, M=44982),
+        row(A="KINGWAY KNITWEAR", C="03ANZPK6435B1ZY", D="TI/456", E=date(2026, 10, 19),
+            I=41040, J=2052, K=0, L=0, M=43092),
+        row(A="KINGWAY KNITWEAR", C="03ANZPK6435B1ZY", D="TI/462", E=date(2026, 10, 21),
+            I=45600, J=2280, K=0, L=0, M=47880),
+        row(A="SHIVANSHI KNITWEARS", C="03BDZPG1514L1ZF", D="TI/26-27/134", E=date(2026, 10, 26),
+            I=44160, J=2208, K=0, L=0, M=46368),
+        row(A="SK NEERU GARMENTS", C="03AAXPR4985J1ZS", D="2724", E=date(2026, 10, 28),
+            I=43200, J=2160, K=0, L=0, M=45360),
+        row(A="SK NEERU GARMENTS", C="03AAXPR4985J1ZS", D="2734", E=date(2026, 10, 29),
+            I=43200, J=2160, K=0, L=0, M=45360),
+        row(A="SK NEERU GARMENTS", C="03AAXPR4985J1ZS", D="2739", E=date(2026, 10, 30),
+            I=45000, J=2250, K=0, L=0, M=47250),
+    ]
+    content = make_xlsx(rows)
+    parsed = parse_sheet(content, "state-tax-return.xlsx", None, "test")
+    assert len(parsed.vouchers) == 12
+    assert any("Rows with different invoice numbers remain separate." in warning for warning in parsed.warnings)
+    sales = parsed.vouchers[:5]
+    purchases = parsed.vouchers[5:]
+    assert [draft.reference for draft in sales] == ["40", "41", "42", "43", "44"]
+    assert [draft.date for draft in sales] == [
+        date(2026, 10, 3), date(2026, 10, 10), date(2026, 10, 17), date(2026, 10, 22), date(2026, 10, 23)
+    ]
+    assert [draft.credit for draft in sales] == [
+        Decimal("25368.00"), Decimal("27090.00"), Decimal("25095.00"), Decimal("36540.00"), Decimal("24990.00")
+    ]
+    assert all(draft.voucher_type == "Sales" and draft.source_company_name == "M/S FAIZAN TRADING" for draft in sales)
+    assert all(draft.requires_party_ledger and draft.errors for draft in sales)
+    assert [draft.reference for draft in purchases] == [
+        "TI/26-27/118", "TI/456", "TI/462", "TI/26-27/134", "2724", "2734", "2739"
+    ]
+    assert all(draft.voucher_type == "Purchase" and draft.source_company_name == "M/S Rijavan And Sons" for draft in purchases)
+    assert [draft.debit for draft in purchases] == [
+        Decimal("44982.00"), Decimal("43092.00"), Decimal("47880.00"), Decimal("46368.00"),
+        Decimal("45360.00"), Decimal("45360.00"), Decimal("47250.00")
+    ]
+    sale = sales[0]
+    purchase = purchases[0]
+    assert (sale.voucher_type, sale.reference, sale.source_company_name, sale.source_company_gstin) == (
+        "Sales", "40", "M/S FAIZAN TRADING", "09DHEPA2215K1ZM"
+    )
+    assert (purchase.voucher_type, purchase.reference, purchase.party, purchase.source_company_name) == (
+        "Purchase", "TI/26-27/118", "SHIVANSHI KNITWEARS", "M/S Rijavan And Sons"
+    )
+    assert purchase.debit == purchase.credit == Decimal("44982.00")
+    assert purchase.inventory == []
+    checked = parse_sheet(content, "state-tax-return.xlsx", None, "test", "Cash")
+    assert len(checked.vouchers) == 12
+    assert all(not draft.errors for draft in checked.vouchers)
+
+
+def test_tax_invoice_form_groups_contiguous_detail_rows_into_one_invoice():
+    from app.domains.documents.parsers import parse_sheet
+
+    def row(**cells):
+        values = [None] * 17
+        for column, value in cells.items():
+            values[ord(column) - ord("A")] = value
+        return values
+
+    header = row(A="Name and address of", C="GSTIN", D="Taxinvoice No.", E="Date of Tax",
+                 I="Taxable value of goods", J="Amount IGST", K="Amount CGST", L="Amount SGST",
+                 M="Total amount of taxinvoice")
+    rows = [
+        row(D="M/S FAIZAN TRADING"), row(A="(ii) GSTIN", B="09DHEPA2215K1ZM"),
+        row(F="SALE"), header,
+        row(A="U.P", C="B2C", D=40, E=date(2026, 10, 3), I=100, J=0, K=2, L=2, M=104),
+        row(A="U.P", C="B2C", D=40, E=date(2026, 10, 3), I=50, J=0, K=1, L=1, M=52),
+        row(A="U.P", C="B2C", G=6111, H=1, I=25, J=0, K=0.5, L=0.5, M=26),
+        row(D="M/S Rijavan And Sons"), row(A="(ii) TIN", C="09BTPPR6399A1ZZ"),
+        row(F="PURCHASE"), header,
+        row(A="SHIVANSHI KNITWEARS", C="03BDZPG1514L1ZF", D="TI/118", E=date(2026, 10, 13),
+            I=200, J=10, K=0, L=0, M=210),
+        row(A="SHIVANSHI KNITWEARS", C="03BDZPG1514L1ZF", D="TI/118", E=date(2026, 10, 13),
+            I=300, J=15, K=0, L=0, M=315),
+        row(G=6006, H=1, I=100, J=5, K=0, L=0, M=105),
+        [None] * 17,
+        row(I=600, J=30, K=0, L=0, M=630),
+    ]
+
+    parsed = parse_sheet(make_xlsx(rows), "continued-invoice.xlsx", None, "test", "Cash")
+    assert len(parsed.vouchers) == 2
+    sale, purchase = parsed.vouchers
+    assert (sale.voucher_type, sale.reference, sale.date, sale.place_of_supply) == (
+        "Sales", "40", date(2026, 10, 3), "U.P"
+    )
+    assert sale.debit == sale.credit == Decimal("182.00")
+    assert sale.errors == []
+    assert (purchase.voucher_type, purchase.reference, purchase.date, purchase.party) == (
+        "Purchase", "TI/118", date(2026, 10, 13), "SHIVANSHI KNITWEARS"
+    )
+    assert purchase.debit == purchase.credit == Decimal("630.00")
+    assert purchase.supplier_reference == "TI/118"
+    assert purchase.errors == []
+
+
+def test_tax_invoice_form_imports_sales_and_purchase_products_as_inventory_lines():
+    from app.domains.documents.parsers import parse_sheet
+
+    def row(**cells):
+        values = [None] * 17
+        for column, value in cells.items():
+            values[ord(column) - ord("A")] = value
+        return values
+
+    header = row(A="Name and address of", C="GSTIN", D="Taxinvoice No.", E="Date of Tax",
+                 F="Name", G="HSN CODE", H="Quantity / Measure", I="Taxable value of goods",
+                 J="Amount IGST", K="Amount CGST", L="Amount SGST", M="Total amount of taxinvoice")
+    rows = [
+        row(D="M/S FAIZAN TRADING"), row(A="(ii) GSTIN", B="09DHEPA2215K1ZM"),
+        row(F="SALE"), header, row(H="PC"),
+        row(A="U.P", C="B2C", D="S-1", E=date(2026, 10, 3), F="Blue Shirt", G="6205", H=2,
+            I=100, J=0, K=2.5, L=2.5, M=105),
+        row(A="U.P", C="B2C", D="S-1", E=date(2026, 10, 3), F="Red Shirt", G="6206", H=3,
+            I=150, J=0, K=3.75, L=3.75, M=157.5),
+        row(D="M/S Rijavan And Sons"), row(A="(ii) TIN", C="09BTPPR6399A1ZZ"),
+        row(F="PURCHASE"), header, row(H="PC"),
+        row(A="SHIVANSHI KNITWEARS", C="03BDZPG1514L1ZF", D="P-1", E=date(2026, 10, 13),
+            F="Cotton Fabric", G="5208", H=4, I=200, J=10, K=0, L=0, M=210),
+        row(A="SHIVANSHI KNITWEARS", C="03BDZPG1514L1ZF", D="P-1", E=date(2026, 10, 13),
+            F="Lining Fabric", G="5903", H=5, I=300, J=15, K=0, L=0, M=315),
+    ]
+
+    parsed = parse_sheet(make_xlsx(rows), "itemized-tax-invoices.xlsx", None, "test", "Cash")
+    assert len(parsed.vouchers) == 2
+    sale, purchase = parsed.vouchers
+    assert sale.voucher_type == "Sales" and sale.reference == "S-1"
+    assert [(line.stock_item, line.quantity, line.unit, line.rate, line.amount, line.direction, line.hsn_code)
+            for line in sale.inventory] == [
+        ("Blue Shirt", Decimal("2"), "PC", Decimal("50.0000"), Decimal("100"), "out", "6205"),
+        ("Red Shirt", Decimal("3"), "PC", Decimal("50.0000"), Decimal("150"), "out", "6206"),
+    ]
+    assert purchase.voucher_type == "Purchase" and purchase.reference == "P-1"
+    assert [(line.stock_item, line.quantity, line.unit, line.rate, line.amount, line.direction)
+            for line in purchase.inventory] == [
+        ("Cotton Fabric", Decimal("4"), "PC", Decimal("50.0000"), Decimal("200"), "in"),
+        ("Lining Fabric", Decimal("5"), "PC", Decimal("60.0000"), Decimal("300"), "in"),
+    ]
+    assert all(not draft.errors and draft.debit == draft.credit for draft in parsed.vouchers)
+
+
+def test_csv_without_voucher_numbers_groups_until_balanced_and_needs_a_type(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    csv_text = "Date,Ledger,Debit,Credit\n05-11-2026,Rent,100,\n05-11-2026,Cash,,100\n05-11-2026,Rent,7,\n05-11-2026,Cash,,7\n"
+    doc = upload(ctx, "n.csv", csv_text.encode()).json()
+    assert ctx.call("GET", f"/documents/{doc['id']}/import/preview")[0].status_code == 422                          # no Voucher Type column, none supplied
+    p = ctx.call("GET", f"/documents/{doc['id']}/import/preview", params={"voucher_type": "Journal"})[0].json()
+    assert len(p["vouchers"]) == 2 and all(v["voucher_type"] == "Journal" and not v["errors"] for v in p["vouchers"])
+    assert p["vouchers"][0]["reference"].startswith("XLS-") and p["vouchers"][0]["reference"] != p["vouchers"][1]["reference"]
+
+
+def test_vouchrit_sample_templates_are_parsed_by_voucher_section(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    sample_dir = Path(__file__).resolve().parents[3] / "sample files"
+    files = sorted(path for path in sample_dir.glob("*.xlsx") if "bankstatement" not in path.name.casefold())
+    assert len(files) == 9
+
+    for path in files:
+        doc = upload(ctx, path.name, path.read_bytes()).json()
+        response, _ = ctx.call("GET", f"/documents/{doc['id']}/import/preview")
+        assert response.status_code == 200, (path.name, response.text)
+        preview = response.json()
+        assert preview["valid_count"] == 2 and preview["error_count"] == 0, (path.name, preview)
+        first = preview["vouchers"][0]
+        is_journal = "journal" in path.name
+        if is_journal:
+            assert first["date"] and first["total"] == "1180.00"
+            assert first["voucher_type"] == "Journal" and len(first["lines"]) == 3
+        else:
+            assert first["date"] and first["total"] == "8981.37"
+        if is_journal:
+            pass
+        elif "credit_note" in path.name:
+            assert first["voucher_type"] == "Credit Note"
+        elif "debit_note" in path.name:
+            assert first["voucher_type"] == "Debit Note"
+        elif "purchase" in path.name:
+            assert first["voucher_type"] == "Purchase" and first["supplier_reference"] == "AS/1965/22"
+        else:
+            assert first["voucher_type"] == "Sales"
+        if "itemiz" in path.name and "non_itemize" not in path.name:
+            assert len(first["inventory"]) == 3, path.name
+            assert first["inventory"][0]["hsn_code"] == "15121910"
+            assert first["inventory"][0]["gst_rate"] == "5"
+
+
+def test_itemized_vouchrit_purchase_posts_default_ledgers_and_inventory(server, api, ws_url, org_id):
+    from app.domains.documents.parsers import parse_sheet
+
+    sample = Path(__file__).resolve().parents[3] / "sample files" / "vouchrit_sample_purchase_excel_format_itemize_1.xlsx"
+    parsed = parse_sheet(sample.read_bytes(), sample.name, None, "test")
+    stock_names = {line.stock_item for draft in parsed.vouchers for line in draft.inventory}
+    ledger_names = {"Bharat Traders", "Atul Sales", "Purchase Account", "Input CGST", "Input SGST"}
+    ctx = ctx_for(server, api, ws_url, org_id, masters={
+        "ledger": [{"name": name, "parent": "Current Assets"} for name in ledger_names],
+        "voucher_type": VTYPES,
+        "stock_item": [{"name": name} for name in stock_names],
+    })
+    doc = upload(ctx, sample.name, sample.read_bytes()).json()
+    response, bridge = ctx.call("POST", f"/documents/{doc['id']}/import/post", json={})
+    assert response.status_code == 200, response.text
+    assert response.json()["succeeded"] == 2
+    first = jobs_of(bridge)[0]["voucher"]
+    assert first["voucher_type"] == "Purchase" and first["supplier_reference"] == "AS/1965/22"
+    assert first["auto_number"] is True and first["voucher_number"] is None
+    assert [(line["ledger"], line["is_debit"]) for line in first["lines"]] == [
+        ("Purchase Account", True), ("Input CGST", True), ("Input SGST", True), ("Bharat Traders", False)
+    ]
+    assert len(first["inventory"]) == 3
+    assert first["inventory"][0]["direction"] == "in" and first["inventory"][0]["stock_item"] in stock_names
+
+
+def test_sheet_problems_are_reported_per_row(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    bad = "Date,Voucher Type,Voucher No,Ledger,Debit,Credit\n05-11-2026,Journal,J1,Rent,-5,\n05-11-2026,Journal,J1,Cash,1.234,2\n05-11-2026,Journal,J1,Bank,,\n"
+    doc = upload(ctx, "bad.csv", bad.encode()).json()
+    errors = ctx.call("GET", f"/documents/{doc['id']}/import/preview")[0].json()["vouchers"][0]["errors"]
+    joined = " | ".join(errors)
+    assert "Row 2" in joined and "negative" in joined and "Row 3" in joined and "decimals" in joined and "Row 4" in joined and "no amount" in joined
+    nohead = upload(ctx, "h.csv", b"Foo,Bar\n1,2\n").json()
+    r = ctx.call("GET", f"/documents/{nohead['id']}/import/preview", params={"voucher_type": "Journal"})[0]
+    assert r.status_code == 422 and "Missing column" in r.json()["detail"]
+    broken = upload(ctx, "broken.xlsx", b"PK\x03\x04 this is not really a workbook").json()
+    assert ctx.call("GET", f"/documents/{broken['id']}/import/preview", params={"voucher_type": "Journal"})[0].status_code == 422
+
+
+def test_preview_can_check_ledgers_and_types_against_tally(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id, masters=MASTERS)
+    xml = tally_xml(xml_voucher("J-1"), xml_voucher("J-2", dr="Nonexistent Ledger"), xml_voucher("J-3", vtype="Mystery Voucher"))
+    doc = upload(ctx, "t.xml", xml).json()
+    p = ctx.call("GET", f"/documents/{doc['id']}/import/preview", params={"check_tally": "true"})[0].json()
+    assert p["checked_against_tally"] is True and p["valid_count"] == 1
+    assert "Ledger 'Nonexistent Ledger' does not exist in Tally." in p["vouchers"][1]["errors"]
+    assert "Voucher type 'Mystery Voucher' does not exist in Tally." in p["vouchers"][2]["errors"]
+    assert ctx.call("GET", f"/documents/{doc['id']}/import/preview", params={"check_tally": "true"})[0].status_code == 200
+    r = api.get(f"/companies/{ctx.company_id}/documents/{doc['id']}/import/preview", params={"check_tally": "true"})     # no Bridge connected now
+    assert r.status_code == 503
+    # Everything that only touches our own database keeps working while the connector is offline.
+    base = f"/companies/{ctx.company_id}"
+    assert api.get(f"{base}/documents/{doc['id']}/import/preview").status_code == 200
+    assert api.get(f"{base}/documents").json()["total"] == 1 and api.get(f"{base}/exports").status_code == 200
+    assert api.get(f"{base}/documents/{doc['id']}/download").content == xml
+    up = api.post(f"{base}/documents", files={"file": ("offline.pdf", PDF)})
+    assert up.status_code == 201 and api.delete(f"{base}/documents/{up.json()['id']}").status_code == 204
+    # ... while anything that has to read or write Tally says so, and sends nothing.
+    assert api.post(f"{base}/documents/{doc['id']}/import/post", json={}).status_code == 503
+    assert api.post(f"{base}/exports", json={"report": "trial-balance"}).status_code == 503
+
+
+# ------------------------------------------------------------------ posting
+
+def jobs_of(bridge):
+    return [c["job"] for c in bridge.commands if c["type"] == "job"]
+
+
+def test_post_sends_valid_vouchers_with_tallys_spelling_and_skips_bad_ones(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id, masters=MASTERS)
+    xml = tally_xml(xml_voucher("J-1", dr="rent", cr="CASH", vtype="journal"), xml_voucher("J-2", dr="Ghost"))
+    doc = upload(ctx, "t.xml", xml).json()
+    r, bridge = ctx.call("POST", f"/documents/{doc['id']}/import/post", json={})
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert (res["attempted"], res["succeeded"], res["skipped"], res["failed"], res["remaining"]) == (2, 1, 1, 0, 0)
+    sent = jobs_of(bridge)
+    assert len(sent) == 1 and sent[0]["operation"] == "create_voucher"                                              # the bad voucher never reaches Tally
+    v = sent[0]["voucher"]
+    assert v["voucher_type"] == "Journal" and v["reference"] == "J-1" and v["date"] == "2026-11-05" and v["narration"] == "Test"
+    assert [(l["ledger"], l["amount"], l["is_debit"]) for l in v["lines"]] == [("Rent", "100.00", True), ("Cash", "100.00", False)]    # canonical spelling
+    by = {x["reference"]: x["posting"] for x in res["results"]}
+    assert by["J-1"]["status"] == "SUCCEEDED" and by["J-1"]["job_id"] and by["J-2"]["status"] == "SKIPPED" and "Ghost" in by["J-2"]["error"]
+
+
+def test_posting_twice_never_posts_a_voucher_twice(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id, masters=MASTERS)
+    doc = upload(ctx, "t.xml", tally_xml(xml_voucher("J-1"), xml_voucher("J-2", amount="5.00"))).json()
+    first, b1 = ctx.call("POST", f"/documents/{doc['id']}/import/post", json={})
+    assert first.json()["succeeded"] == 2 and len(jobs_of(b1)) == 2
+    again, b2 = ctx.call("POST", f"/documents/{doc['id']}/import/post", json={})
+    assert again.status_code == 409 and jobs_of(b2) == []
+    preview = ctx.call("GET", f"/documents/{doc['id']}/import/preview")[0].json()
+    assert preview["posted_count"] == 2 and all(v["posting"]["status"] == "SUCCEEDED" for v in preview["vouchers"])
+
+
+def test_failed_vouchers_can_be_retried_and_uncertain_ones_never_are(server, api, ws_url, org_id):
+    failing = ctx_for(server, api, ws_url, org_id, masters=MASTERS, job_status="failed")
+    doc = upload(failing, "t.xml", tally_xml(xml_voucher("J-1"))).json()
+    r, _ = failing.call("POST", f"/documents/{doc['id']}/import/post", json={})
+    assert r.json()["failed"] == 1 and r.json()["results"][0]["posting"]["status"] == "FAILED"
+    failing.data["job_status"] = "success"                                                                          # Tally is fixed; try again
+    retry, bridge = failing.call("POST", f"/documents/{doc['id']}/import/post", json={})
+    assert retry.json()["succeeded"] == 1 and len(jobs_of(bridge)) == 1
+
+    silent = ctx_for(server, api, ws_url, org_id, masters=MASTERS, job_status="silent")
+    doc2 = upload(silent, "u.xml", tally_xml(xml_voucher("J-9", amount="9.00"))).json()
+    r, _ = silent.call("POST", f"/documents/{doc2['id']}/import/post", json={})
+    assert r.status_code == 200 and r.json()["uncertain"] == 1 and r.json()["failed"] == 0                         # lost reply is UNCERTAIN, never FAILED
+    job_id = r.json()["results"][0]["posting"]["job_id"]
+    blocked, bridge = silent.call("POST", f"/documents/{doc2['id']}/import/post", json={})
+    assert blocked.status_code == 409 and "uncertain" in blocked.json()["detail"].lower() and jobs_of(bridge) == []
+
+    db_exec(
+        "update sync_jobs set status = 'FAILED', error = :error where id = :i",
+        error="TALLY_VALIDATION_ERROR: Voucher date is missing.",
+        i=uid(job_id),
+    )
+    refreshed = silent.call("GET", f"/documents/{doc2['id']}/import/preview")[0].json()
+    assert refreshed["vouchers"][0]["posting"]["status"] == "FAILED"
+    assert "Voucher date is missing" in refreshed["vouchers"][0]["posting"]["error"]
+    silent.data["job_status"] = "success"
+    again, bridge = silent.call("POST", f"/documents/{doc2['id']}/import/post", json={})
+    assert again.status_code == 200 and again.json()["succeeded"] == 1 and len(jobs_of(bridge)) == 1               # final failure after reconnect is retryable
+
+
+def test_post_in_batches_reports_what_remains(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id, masters=MASTERS)
+    doc = upload(ctx, "t.xml", tally_xml(*[xml_voucher(f"J-{i}", amount=f"{i}.00") for i in range(1, 6)])).json()
+    r1, b1 = ctx.call("POST", f"/documents/{doc['id']}/import/post", json={"limit": 2})
+    assert (r1.json()["attempted"], r1.json()["remaining"]) == (2, 3) and [j["voucher"]["reference"] for j in jobs_of(b1)] == ["J-1", "J-2"]
+    r2, b2 = ctx.call("POST", f"/documents/{doc['id']}/import/post", json={"limit": 200})
+    assert (r2.json()["attempted"], r2.json()["remaining"]) == (3, 0) and [j["voucher"]["reference"] for j in jobs_of(b2)] == ["J-3", "J-4", "J-5"]
+    assert ctx.call("POST", f"/documents/{doc['id']}/import/post", json={"limit": 201})[0].status_code == 422
+
+
+def test_post_refuses_when_offline_busy_or_nothing_valid(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id, masters=MASTERS)
+    doc = upload(ctx, "t.xml", tally_xml(xml_voucher("J-1"))).json()
+    assert api.post(f"/companies/{ctx.company_id}/documents/{doc['id']}/import/post", json={}).status_code == 503      # connector not connected
+    db_exec("update documents set import_state = :s where id = :i", s=json.dumps({"_lock": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat()}), i=uid(doc["id"]))
+    busy, bridge = ctx.call("POST", f"/documents/{doc['id']}/import/post", json={})
+    assert busy.status_code == 409 and "in progress" in busy.json()["detail"] and jobs_of(bridge) == []
+    assert ctx.call("DELETE", f"/documents/{doc['id']}")[0].status_code == 409                                        # cannot delete mid-posting
+    db_exec("update documents set import_state = :s where id = :i", s=json.dumps({"_lock": "2000-01-01T00:00:00+00:00"}), i=uid(doc["id"]))
+    assert ctx.call("POST", f"/documents/{doc['id']}/import/post", json={})[0].status_code == 200                      # a stale lock does not block forever
+
+
+def test_csv_import_posts_with_auto_number_option(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id, masters=MASTERS)
+    doc = upload(ctx, "n.csv", b"Date,Voucher No,Ledger,Debit,Credit\n05-11-2026,A1,Rent,50,\n05-11-2026,A1,Cash,,50\n").json()
+    r, bridge = ctx.call("POST", f"/documents/{doc['id']}/import/post", json={"voucher_type": "Journal", "auto_number": True})
+    assert r.status_code == 200 and r.json()["succeeded"] == 1, r.text
+    assert jobs_of(bridge)[0]["voucher"]["auto_number"] is True and jobs_of(bridge)[0]["voucher"]["reference"] == "A1"
+
+
+# ------------------------------------------------------------------ exports
+
+def export(ctx, **body):
+    return ctx.call("POST", "/exports", json=body)
+
+
+def test_daybook_export_is_a_stored_csv_with_exact_decimals(server, api, ws_url, org_id):
+    tricky = [*REPORT_VOUCHERS, voucher("g-evil", "Journal", "J-E", D(5), [entry("Rent", "10.00", True), entry("Cash", "10.00", False)], narration='=HYPERLINK("http://evil","x")'),
+              voucher("g-evil2", "Journal", "J-F", D(5), [entry("Rent", "3.30", True), entry("Cash", "3.30", False)], narration="-2+3")]
+    ctx = ctx_for(server, api, ws_url, org_id, masters=REPORT_BASE, vouchers=tricky)
+    r, _ = export(ctx, report="daybook", from_date=D(30), to_date=D(0))
+    assert r.status_code == 201, r.text
+    doc = r.json()
+    assert doc["kind"] == "export" and doc["filename"].startswith("daybook-") and doc["filename"].endswith(".csv")
+    assert doc["meta"]["report"] == "daybook" and doc["meta"]["rows"] == 7 and doc["meta"]["params"] == {"from_date": D(30), "to_date": D(0), "hide_zero": True}
+    dl, _ = ctx.call("GET", f"/documents/{doc['id']}/download")
+    assert dl.status_code == 200 and dl.content.startswith(b"\xef\xbb\xbf")
+    lines = dl.content.decode("utf-8-sig").splitlines()
+    assert lines[0] == "Date,Voucher Type,Number,Reference,Party,Narration,Amount,Cancelled" and len(lines) == 8
+    assert any(",1000.00,No" in l for l in lines)                                                                    # amounts are exact decimal text
+    text = dl.content.decode("utf-8-sig")
+    assert "'=HYPERLINK" in text and "'-2+3" in text and '\n=HYPERLINK' not in text and ',=HYPERLINK' not in text      # formulas are neutralised
+    assert ",'-" not in text.replace("'-2+3", "")                                                                    # but real negative numbers are not mangled
+
+
+def test_each_report_exports_with_the_right_header(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id, masters=REPORT_BASE, vouchers=REPORT_VOUCHERS)
+    expected = {
+        "sales-register": "Date,Voucher Type", "purchase-register": "Date,Voucher Type", "trial-balance": "Primary Group,Ledger,Group,Opening",
+        "profit-loss": "Section,Group,Ledger,Amount", "balance-sheet": "Section,Group,Ledger,Amount", "receivables": "Party,Group,Due",
+        "payables": "Party,Group,Due", "stock-summary": "Item,Group,Unit", "stock-valuation": "Item,Group,Unit,Opening Value",
+    }
+    for report, header in expected.items():
+        r, _ = export(ctx, report=report, from_date=D(30), to_date=D(0))
+        assert r.status_code == 201, (report, r.text)
+        body = ctx.call("GET", f"/documents/{r.json()['id']}/download")[0].content.decode("utf-8-sig")
+        assert body.startswith(header), (report, body[:80])
+    led, _ = export(ctx, report="ledger", ledger="ABC Traders", from_date=D(30), to_date=D(0))
+    body = ctx.call("GET", f"/documents/{led.json()['id']}/download")[0].content.decode("utf-8-sig").splitlines()
+    assert body[1].startswith(",Opening balance") and ",2000.00,Dr" in body[1] and body[-1].startswith(",Closing balance") and body[-1].endswith(",2400.00,Dr")
+    pl, _ = export(ctx, report="profit-loss")
+    rows = ctx.call("GET", f"/documents/{pl.json()['id']}/download")[0].content.decode("utf-8-sig")
+    assert "Result,Net profit,,550.00" in rows and "Result,Gross profit,,600.00" in rows
+
+
+def test_export_history_and_validation(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id, masters=REPORT_BASE, vouchers=REPORT_VOUCHERS)
+    first, _ = export(ctx, report="trial-balance")
+    again, _ = export(ctx, report="trial-balance")
+    assert first.status_code == again.status_code == 201 and first.json()["id"] == again.json()["id"]                 # identical bytes are not stored twice
+    other, _ = export(ctx, report="profit-loss")
+    history, _ = ctx.call("GET", "/exports")
+    assert history.json()["total"] == 2 and {d["meta"]["report"] for d in history.json()["items"]} == {"trial-balance", "profit-loss"}
+    assert ctx.call("GET", "/documents", params={"kind": "export"})[0].json()["total"] == 2
+    assert export(ctx, report="ledger")[0].status_code == 422                                                         # ledger needs a name
+    assert export(ctx, report="payroll")[0].status_code == 422
+    assert ctx.call("DELETE", f"/documents/{other.json()['id']}")[0].status_code == 204
+    assert ctx.call("GET", "/exports")[0].json()["total"] == 1
+
+
+def test_builtin_voucher_types_are_valid_even_if_tally_lists_none(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id, masters={"ledger": LEDGER_ROWS, "voucher_type": []})
+    doc = upload(ctx, "b.xml", tally_xml(xml_voucher("J-1", vtype="journal"), xml_voucher("J-2", vtype="Custom Thing"))).json()
+    p = ctx.call("GET", f"/documents/{doc['id']}/import/preview", params={"check_tally": "true"})[0].json()
+    assert p["vouchers"][0]["errors"] == [] and "Voucher type 'Custom Thing' does not exist in Tally." in p["vouchers"][1]["errors"]

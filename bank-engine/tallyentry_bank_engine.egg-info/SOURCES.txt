@@ -1,0 +1,10 @@
+README.md
+pyproject.toml
+tallyentry_bank_engine/__init__.py
+tallyentry_bank_engine/legacy_engine.py
+tallyentry_bank_engine/service.py
+tallyentry_bank_engine.egg-info/PKG-INFO
+tallyentry_bank_engine.egg-info/SOURCES.txt
+tallyentry_bank_engine.egg-info/dependency_links.txt
+tallyentry_bank_engine.egg-info/requires.txt
+tallyentry_bank_engine.egg-info/top_level.txt

@@ -1,0 +1,52 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{6C86411B-8214-4D80-BAEC-B527DBF69EAD}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TallyEntry.Bridge.Core", "src\TallyEntry.Bridge.Core\TallyEntry.Bridge.Core.csproj", "{C5E59D9D-049F-4364-BA53-A429E3AC5A2E}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tools", "tools", "{485289C1-07AD-4BD9-9781-F0705286CCD0}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TallyEntry.Bridge.MockTally", "tools\TallyEntry.Bridge.MockTally\TallyEntry.Bridge.MockTally.csproj", "{A19E286E-7628-4484-9A56-BEEFB4D6CE0F}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{B70EDA30-7F72-47A2-BCE6-0689F456D747}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TallyEntry.Bridge.SmokeTests", "tests\TallyEntry.Bridge.SmokeTests\TallyEntry.Bridge.SmokeTests.csproj", "{062928E4-F6ED-4B83-AB49-C7EF3489AB7F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TallyEntry.Bridge.Host", "src\TallyEntry.Bridge.Host\TallyEntry.Bridge.Host.csproj", "{EB90ABAE-F389-4424-B3CE-4127A138597F}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{C5E59D9D-049F-4364-BA53-A429E3AC5A2E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C5E59D9D-049F-4364-BA53-A429E3AC5A2E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C5E59D9D-049F-4364-BA53-A429E3AC5A2E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C5E59D9D-049F-4364-BA53-A429E3AC5A2E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A19E286E-7628-4484-9A56-BEEFB4D6CE0F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A19E286E-7628-4484-9A56-BEEFB4D6CE0F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A19E286E-7628-4484-9A56-BEEFB4D6CE0F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A19E286E-7628-4484-9A56-BEEFB4D6CE0F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{062928E4-F6ED-4B83-AB49-C7EF3489AB7F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{062928E4-F6ED-4B83-AB49-C7EF3489AB7F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{062928E4-F6ED-4B83-AB49-C7EF3489AB7F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{062928E4-F6ED-4B83-AB49-C7EF3489AB7F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{EB90ABAE-F389-4424-B3CE-4127A138597F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{EB90ABAE-F389-4424-B3CE-4127A138597F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{EB90ABAE-F389-4424-B3CE-4127A138597F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{EB90ABAE-F389-4424-B3CE-4127A138597F}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{C5E59D9D-049F-4364-BA53-A429E3AC5A2E} = {6C86411B-8214-4D80-BAEC-B527DBF69EAD}
+		{A19E286E-7628-4484-9A56-BEEFB4D6CE0F} = {485289C1-07AD-4BD9-9781-F0705286CCD0}
+		{062928E4-F6ED-4B83-AB49-C7EF3489AB7F} = {B70EDA30-7F72-47A2-BCE6-0689F456D747}
+		{EB90ABAE-F389-4424-B3CE-4127A138597F} = {6C86411B-8214-4D80-BAEC-B527DBF69EAD}
+	EndGlobalSection
+EndGlobal

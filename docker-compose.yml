@@ -1,0 +1,94 @@
+# TallyEntry on Docker (Windows / Mac / Linux).
+# Put this file in the project root (the folder that contains apps/, services/, bank-engine/, bridge/).
+#
+#   docker compose up --build -d     # first run (builds images, starts everything)
+#   docker compose up -d             # later runs, in the background
+#   docker compose down              # stop (data is kept)
+#   docker compose down -v           # stop AND delete the database + uploaded documents
+#
+# Web:  http://localhost:3000     API docs:  http://localhost:8000/docs     Health:  http://localhost:8000/health
+
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tallyentry
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-tallyentry}"
+      POSTGRES_DB: tallyentry
+    ports:
+      - "127.0.0.1:5433:5432" # host-only access; cannot clash with a Postgres installed on your PC
+    volumes:
+      - tallyentry-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tallyentry -d tallyentry"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build:
+      context: ./services/api
+      args:
+        # true = also installs poppler + the bank-statement engine dependencies (text PDFs only).
+        # false = API runs without bank-statement import (those endpoints answer 503).
+        WITH_BANK_ENGINE: "${WITH_BANK_ENGINE:-true}"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      TALLYENTRY_DATABASE_URL: "postgresql+asyncpg://tallyentry:${POSTGRES_PASSWORD:-tallyentry}@db:5432/tallyentry"
+      TALLYENTRY_AUTO_CREATE_TABLES: "true"        # dev only: creates tables on startup (no Alembic migrations in the project yet)
+      TALLYENTRY_JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET in the .env file next to docker-compose.yml}"
+      TALLYENTRY_TRIAL_DEVICE_HASH_SECRET: "${TRIAL_DEVICE_HASH_SECRET:-}"
+      TALLYENTRY_MFA_ENCRYPTION_KEY: "${MFA_ENCRYPTION_KEY:-}"
+      TALLYENTRY_PLATFORM_ADMIN_EMAILS: '${PLATFORM_ADMIN_EMAILS:-[]}'
+      TALLYENTRY_FRONTEND_URL: "${FRONTEND_URL:-http://localhost:3000}"
+      TALLYENTRY_CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:3000","http://127.0.0.1:3000"]}'
+      TALLYENTRY_COOKIE_DOMAIN: "${COOKIE_DOMAIN:-}"
+      TALLYENTRY_COOKIE_SECURE: "${COOKIE_SECURE:-true}"
+      TALLYENTRY_SMTP_HOST: "${SMTP_HOST:-}"       # empty = email links are printed in `docker compose logs api`
+      TALLYENTRY_SMTP_PORT: "${SMTP_PORT:-587}"
+      TALLYENTRY_SMTP_USER: "${SMTP_USER:-}"
+      TALLYENTRY_SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      TALLYENTRY_SMTP_FROM: "${SMTP_FROM:-TallyEntry <no-reply@example.com>}"
+      TALLYENTRY_SMTP_STARTTLS: "${SMTP_STARTTLS:-true}"
+      TALLYENTRY_DOCUMENTS_DIR: /data/documents
+      # Bank engine lives in ./bank-engine and is mounted below; this makes `import tallyentry_bank_engine` work.
+      PYTHONPATH: /srv/bank-engine
+    volumes:
+      - ./bank-engine:/srv/bank-engine:ro
+      - tallyentry-documents:/data/documents
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        # This URL is used by your browser, so it must be reachable from the PC (not the Compose-only "api" hostname).
+        NEXT_PUBLIC_API_URL: "${NEXT_PUBLIC_API_URL:-http://localhost:8000}"
+    init: true
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  tallyentry-pgdata:
+  tallyentry-documents:

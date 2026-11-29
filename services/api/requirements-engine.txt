@@ -1,0 +1,17 @@
+# OPTIONAL: the bank statement extraction engine (tallyentry_bank_engine) and what it needs.
+# Without it the API runs normally and the bank-import endpoints answer 503.
+#
+#   pip install -r requirements-engine.txt
+#   pip install /path/to/tallyentry_bank_engine        # the engine package itself (not on PyPI)
+#
+# System packages: poppler-utils (pdf2image) and, for scanned statements, tesseract-ocr.
+# easyocr pulls in PyTorch (~2 GB). Install it only if you need to read scanned/image statements;
+# Text-based PDF extraction for invoices is included in the base API requirements.
+pandas>=2.2.0
+openpyxl>=3.1.0
+Pillow>=10.0.0
+pdf2image>=1.17.0
+# --- OCR (scanned statements) ---
+# pytesseract>=0.3.10
+# easyocr>=1.7.1
+# opencv-python-headless>=4.9.0

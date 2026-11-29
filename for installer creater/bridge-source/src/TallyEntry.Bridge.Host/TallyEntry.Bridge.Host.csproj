@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net6.0-windows;net8.0</TargetFrameworks>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Used so this builds offline. With NuGet access you can replace it with
+         <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.*" /> to avoid depending on the ASP.NET shared framework. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\TallyEntry.Bridge.Core\TallyEntry.Bridge.Core.csproj" />
+  </ItemGroup>
+</Project>

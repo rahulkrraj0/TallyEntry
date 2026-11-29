@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net6.0-windows;net8.0-windows</TargetFrameworks>
+    <LangVersion>12.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon>..\..\..\for installer creater\TallyEntryBridge-Installer-Source\assets\app.ico</ApplicationIcon>
+    <AssemblyName>TallyEntryBridge-Setup</AssemblyName>
+    <Version>1.0.3</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Needs NuGet access (delete nuget.config if you still have it). Not part of the .sln so the core builds and tests offline. -->
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="6.0.0" Condition="'$(TargetFramework)' == 'net6.0-windows'" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.0" Condition="'$(TargetFramework)' == 'net8.0-windows'" />
+    <ProjectReference Include="..\TallyEntry.Bridge.Host\TallyEntry.Bridge.Host.csproj" />
+    <Content Include="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="appsettings.json" LogicalName="TallyEntry.Bridge.Service.appsettings.json" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,19 @@
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30
+pydantic>=2.8
+pydantic-settings>=2.4
+sqlalchemy[asyncio]>=2.0.30
+asyncpg>=0.29
+alembic>=1.13
+PyJWT>=2.9
+cryptography>=43
+python-multipart>=0.0.9   # bank statement upload (multipart form data)
+redis>=5.0
+openpyxl>=3.1   # Document Center: Excel (.xlsx) voucher import
+pdfplumber>=0.11.0   # Document Center: text-based PDF invoice import
+
+# dev / test
+pytest>=8.0
+httpx>=0.27
+aiosqlite>=0.20   # tests run on SQLite by default
+psycopg2-binary>=2.9   # only to run the tests on PostgreSQL (TALLYENTRY_TEST_DATABASE_URL)
