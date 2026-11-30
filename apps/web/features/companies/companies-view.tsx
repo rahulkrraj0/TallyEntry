@@ -15,21 +15,25 @@ import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { FormError } from "@/features/auth/form-error";
+import { useSession } from "@/features/auth/api";
 import { useConnectors } from "@/features/connectors/api";
 import { formatFinancialYear, formatRelative } from "@/lib/utils/format";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
-import { useCompanies, useDeleteCompany, useDiscoverCompanies, useUpdateCompany } from "./api";
+import { useAssignCompanyConnector, useCompanies, useDeleteCompany, useDiscoverCompanies, useUpdateCompany } from "./api";
 
 export function CompaniesView() {
   const companies = useCompanies();
   const connectors = useConnectors();
+  const session = useSession();
   const discover = useDiscoverCompanies();
+  const assignConnector = useAssignCompanyConnector();
   const remove = useDeleteCompany();
   const update = useUpdateCompany();
   const activeId = useWorkspaceStore((s) => s.activeCompanyId);
   const setActiveId = useWorkspaceStore((s) => s.setActiveCompanyId);
   const [chosen, setChosen] = useState<string>("");
+  const [assignmentTargets, setAssignmentTargets] = useState<Record<string, string>>({});
   const [toRemove, setToRemove] = useState<{ id: string; name: string } | null>(null);
   const [renaming, setRenaming] = useState<{
     id: string;
@@ -53,6 +57,7 @@ export function CompaniesView() {
   const connectorId = chosen || usable.find((c) => c.online)?.id || usable[0]?.id || "";
   const connectorName = (id: string) => connectors.data?.find((c) => c.id === id);
   const selected = connectors.data?.find((c) => c.id === connectorId);
+  const canManageConnectors = session.data?.organization.role === "owner" || session.data?.organization.role === "admin";
 
   return (
     <>
@@ -88,6 +93,7 @@ export function CompaniesView() {
       />
       <div className="space-y-4">
         <FormError error={discover.error} />
+        <FormError error={assignConnector.error} />
         {discover.isSuccess ? (
           <p role="status" className="text-sm text-muted-foreground">
             Tally returned {discover.data.length} {discover.data.length === 1 ? "company" : "companies"}.
@@ -148,6 +154,41 @@ export function CompaniesView() {
                             )}
                           </p>
                           <p className="text-[11px] text-muted-foreground">Last discovered {formatRelative(company.last_discovered_at)}</p>
+                          {canManageConnectors && usable.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <label className="sr-only" htmlFor={`company-connector-${company.id}`}>Connector for {company.name}</label>
+                              <select
+                                id={`company-connector-${company.id}`}
+                                aria-label={`Connector for ${company.name}`}
+                                className="h-8 max-w-48 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                                value={assignmentTargets[company.id] ?? company.connector_id}
+                                onChange={(event) => {
+                                  const connectorId = event.target.value;
+                                  setAssignmentTargets((current) => ({ ...current, [company.id]: connectorId }));
+                                }}
+                              >
+                                {!usable.some((item) => item.id === company.connector_id) ? (
+                                  <option value={company.connector_id} disabled>
+                                    {connector?.name ?? "Unavailable connector"}
+                                  </option>
+                                ) : null}
+                                {usable.map((item) => (
+                                  <option key={item.id} value={item.id}>{item.name}</option>
+                                ))}
+                              </select>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={assignConnector.isPending || (assignmentTargets[company.id] ?? company.connector_id) === company.connector_id}
+                                onClick={() => assignConnector.mutate(
+                                  { companyId: company.id, connectorId: assignmentTargets[company.id] ?? company.connector_id },
+                                  { onSuccess: () => setAssignmentTargets((current) => { const next = { ...current }; delete next[company.id]; return next; }) },
+                                )}
+                              >
+                                Assign
+                              </Button>
+                            </div>
+                          ) : null}
                         </div>
                       </div>
                       {active ? (

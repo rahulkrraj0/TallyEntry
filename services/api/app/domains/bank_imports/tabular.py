@@ -129,14 +129,24 @@ def _amount(value: Any, *, allow_suffix: bool = False) -> Decimal:
     return amount.quantize(Decimal("0.01"))
 
 
-def _header(rows: list[list[Any]]) -> tuple[int, dict[str, int]]:
+def _header(
+    rows: list[list[Any]], column_mapping: dict[str, str] | None = None
+) -> tuple[int, dict[str, int]]:
+    mapped_headers = {
+        _key(source_name): field
+        for field, source_name in (column_mapping or {}).items()
+    }
     for row_index, row in enumerate(rows[:30]):
         columns: dict[str, int] = {}
         for column_index, value in enumerate(row):
             key = _key(value)
-            for field, names in _ALIASES.items():
-                if key in names and field not in columns:
-                    columns[field] = column_index
+            mapped_field = mapped_headers.get(key)
+            if mapped_field:
+                columns.setdefault(mapped_field, column_index)
+            elif column_mapping is None:
+                for field, names in _ALIASES.items():
+                    if key in names and field not in columns:
+                        columns[field] = column_index
         has_amount_columns = "debit" in columns or "credit" in columns
         has_typed_amount = "amount" in columns and "type" in columns
         if "date" in columns and "narration" in columns and (has_amount_columns or has_typed_amount):
@@ -246,11 +256,19 @@ def _parse_voucher_export(
     }
 
 
-def parse_statement(path: str | Path) -> dict[str, Any]:
-    """Read the first worksheet or CSV and normalize common bank-statement columns."""
-    statement_path = Path(path)
-    rows = _read_rows(statement_path)
-    header_index, columns = _header(rows)
+def parse_statement(
+    path: str | Path, column_mapping: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """Read a CSV/XLSX statement and normalize standard or user-mapped columns."""
+    rows = _read_rows(Path(path))
+    return parse_statement_rows(rows, column_mapping)
+
+
+def parse_statement_rows(
+    rows: list[list[Any]], column_mapping: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """Normalize CSV/XLSX/PDF table rows into bank transactions."""
+    header_index, columns = _header(rows, column_mapping)
     if {"voucher_number", "voucher_type", "ledger", "debit", "credit"} <= columns.keys():
         return _parse_voucher_export(rows, header_index, columns)
     transactions = []
@@ -337,6 +355,33 @@ def parse_statement(path: str | Path) -> dict[str, Any]:
         "warnings": ["CSV/Excel rows were imported as drafts. Review dates, debit/credit direction, and balances before posting."],
         "transactions": transactions,
     }
+
+
+def parse_pdf_statement(
+    path: str | Path, column_mapping: dict[str, str]
+) -> dict[str, Any]:
+    """Extract PDF tables and parse them using a user-defined header-to-field mapping."""
+    try:
+        import pdfplumber
+    except ImportError as exc:
+        raise ValueError("PDF table import is not available on this server.") from exc
+    tables: list[list[Any]] = []
+    try:
+        with pdfplumber.open(path) as pdf:
+            if len(pdf.pages) > 100:
+                raise ValueError("PDF statements may contain at most 100 pages.")
+            for page in pdf.pages:
+                for table in page.extract_tables() or []:
+                    tables.extend([[cell or "" for cell in row] for row in table if row])
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("The PDF could not be read. Check that it is not damaged or password-protected.") from exc
+    if not tables:
+        raise ValueError(
+            "No table was detected in this PDF. Use a CSV/Excel export or a PDF with selectable table text."
+        )
+    return parse_statement_rows(tables, column_mapping)
 
 
 def _account_number(rows: list[list[Any]], header_index: int, columns: dict[str, int]) -> str | None:

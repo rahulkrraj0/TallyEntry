@@ -53,3 +53,16 @@ export function useUpdateCompany() {
     onSuccess: () => void qc.invalidateQueries({ queryKey: queryKeys.companies }),
   });
 }
+
+export function useAssignCompanyConnector() {
+  const qc = useQueryClient();
+  return useMutation({
+    retry: NO_MUTATION_RETRY,
+    mutationFn: ({ companyId, connectorId }: { companyId: string; connectorId: string }) =>
+      apiRequest(`/companies/${companyId}/connector`, companySchema, {
+        method: "PATCH",
+        body: { connector_id: connectorId },
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: queryKeys.companies }),
+  });
+}

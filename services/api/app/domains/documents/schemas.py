@@ -110,6 +110,7 @@ class ImportPostRequest(BaseModel):
     auto_number: bool = False
     limit: int = Field(default=100, ge=1, le=200, description="Vouchers posted per call; call again to continue")
     target_company_id: uuid.UUID | None = None
+    template_id: uuid.UUID | None = None
     source_company_gstin: str | None = Field(default=None, max_length=32)
     sales_party_ledger: str | None = Field(default=None, max_length=255)
 

@@ -4,10 +4,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_admin
 from app.core.security import CurrentUser
 from app.domains.companies import service
-from app.domains.companies.schemas import CompanyResponse, CompanyUpdate
+from app.domains.companies.schemas import CompanyConnectorUpdate, CompanyResponse, CompanyUpdate
 from app.domains.connectors.models import Connector
 from app.websocket.dispatcher import ConnectorCommandFailed
 from app.websocket.manager import CommandUncertain, ConnectorOffline
@@ -59,6 +59,29 @@ async def update_company(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     if not company:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Company not found")
+    return company
+
+
+@router.patch("/companies/{company_id}/connector", response_model=CompanyResponse)
+async def assign_company_connector(
+    company_id: uuid.UUID,
+    body: CompanyConnectorUpdate,
+    user: CurrentUser = Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+):
+    company = await service.get_company(session, company_id, uuid.UUID(user.organization_id))
+    if company is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Company not found")
+
+    connector = await session.get(Connector, body.connector_id)
+    if connector is None or connector.organization_id != uuid.UUID(user.organization_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector not found")
+    if connector.revoked_at is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Connector has been revoked")
+
+    company.connector_id = connector.id
+    await session.commit()
+    await session.refresh(company)
     return company
 
 

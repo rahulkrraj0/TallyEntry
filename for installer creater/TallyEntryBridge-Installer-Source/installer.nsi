@@ -25,10 +25,10 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 32
 BrandingText "TallyEntry Bridge installer"
 
-VIProductVersion "1.0.3.0"
+VIProductVersion "1.0.6.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileDescription" "${APP} installer"
-VIAddVersionKey "FileVersion" "1.0.3.0"
+VIAddVersionKey "FileVersion" "1.0.6.0"
 VIAddVersionKey "CompanyName" "TallyEntry"
 
 !define MUI_ICON "assets\app.ico"
@@ -364,7 +364,7 @@ Section "Install"
   ${EndIf}
   WriteINIStr "$SMPROGRAMS\TallyEntry\TallyEntry Website.url" "InternetShortcut" "URL" "https://te.zotaro.xyz"
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "${APP}"
-  WriteRegStr HKLM "${UNINSTKEY}" "DisplayVersion" "1.0.3"
+  WriteRegStr HKLM "${UNINSTKEY}" "DisplayVersion" "1.0.6"
   WriteRegStr HKLM "${UNINSTKEY}" "Publisher" "TallyEntry"
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\app.ico"
   WriteRegStr HKLM "${UNINSTKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

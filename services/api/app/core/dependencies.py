@@ -11,6 +11,7 @@ from app.core.database import get_session
 from app.core.security import CurrentUser, decode_user_token
 from app.domains.auth.models import OrganizationMember, User
 from app.domains.billing.models import OrganizationSubscription
+from app.domains.companies import service as companies_service
 from app.domains.companies.models import TallyCompany
 from app.domains.connectors.models import Connector
 from app.websocket.manager import manager
@@ -123,7 +124,11 @@ async def get_company_access(
         or connector.organization_id != company.organization_id
         or connector.revoked_at is not None
     ):
-        raise HTTPException(status.HTTP_409_CONFLICT, "No authorized connector assigned to this company")
+        connector = await companies_service.get_only_active_connector(session, company.organization_id)
+        if connector is None:
+            raise HTTPException(status.HTTP_409_CONFLICT, "No authorized connector assigned to this company")
+        company.connector_id = connector.id
+        await session.commit()
 
     has_active = await _check_active_subscription(session, company.organization_id)
 

@@ -15,10 +15,12 @@ import { useSession } from "@/features/auth/api";
 import { FormError } from "@/features/auth/form-error";
 import {
   useAdminAudit,
+  useAdminImportTemplateReviews,
   useAdminOverview,
   useGrantSubscription,
   useMarkRewardPaid,
   useReviewPayment,
+  useReviewImportTemplate,
   useSetUserActive,
 } from "./api";
 
@@ -32,7 +34,9 @@ export function PlatformAdminView() {
   const overview = useAdminOverview(isAdmin);
   const [auditPage, setAuditPage] = useState(0);
   const audit = useAdminAudit(isAdmin, auditPage);
+  const templateReviews = useAdminImportTemplateReviews(isAdmin);
   const review = useReviewPayment();
+  const reviewImportTemplate = useReviewImportTemplate();
   const markRewardPaid = useMarkRewardPaid();
   const grantSubscription = useGrantSubscription();
   const setUserActive = useSetUserActive();
@@ -41,6 +45,11 @@ export function PlatformAdminView() {
   const [reason, setReason] = useState("");
   const [grant, setGrant] = useState<{ id: string; name: string } | null>(null);
   const [userAction, setUserAction] = useState<{ id: string; name: string; activate: boolean } | null>(null);
+  const [templateDecision, setTemplateDecision] = useState<{
+    id: string;
+    name: string;
+    status: "approved" | "rejected";
+  } | null>(null);
 
   const query = search.trim().toLocaleLowerCase();
   const allUsers = overview.data?.users ?? [];
@@ -96,8 +105,60 @@ export function PlatformAdminView() {
       <div className="space-y-5">
         <Input aria-label="Search users and organizations" placeholder="Search organization, owner, or user" value={search} onChange={(event) => setSearch(event.target.value)} />
         {review.isError ? <FormError error={review.error} /> : null}
+        {templateReviews.isError ? <FormError error={templateReviews.error} /> : null}
+        {reviewImportTemplate.isError ? <FormError error={reviewImportTemplate.error} /> : null}
         {grantSubscription.isError ? <FormError error={grantSubscription.error} /> : null}
         {setUserActive.isError ? <FormError error={setUserActive.error} /> : null}
+        <Card>
+          <CardHeader>
+            <CardTitle>Custom formats awaiting review ({templateReviews.data?.length ?? 0})</CardTitle>
+            <CardDescription>
+              Formats enter this queue after 11 distinct imports have successfully posted to Tally. Approval records an admin review; it does not automatically change supported parsers.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {templateReviews.isPending ? (
+              <Skeleton className="h-16" />
+            ) : templateReviews.data?.length ? (
+              <ul className="divide-y">
+                {templateReviews.data.map((template) => (
+                  <li key={template.id} className="space-y-3 py-4 first:pt-0 last:pb-0">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="text-sm">
+                        <p className="font-medium">{template.name} · {template.kind.replace("_", " ")} · {template.file_format}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {template.organization_name} / {template.company_name} · {template.successful_uses} successful imports · created {date(template.created_at)}
+                        </p>
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm"
+                          disabled={reviewImportTemplate.isPending}
+                          onClick={() => { setReason(""); setTemplateDecision({ id: template.id, name: template.name, status: "approved" }); }}
+                        >
+                          Approve review
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          disabled={reviewImportTemplate.isPending}
+                          onClick={() => { setReason(""); setTemplateDecision({ id: template.id, name: template.name, status: "rejected" }); }}
+                        >
+                          Reject
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {Object.entries(template.mapping).map(([field, source]) => (
+                        <Badge key={field} variant="neutral">{field} ← {source}</Badge>
+                      ))}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="text-sm text-muted-foreground">No custom formats are awaiting review.</p>}
+          </CardContent>
+        </Card>
         <Card>
           <CardHeader>
             <CardTitle>Pending payment references ({pendingPayments.length})</CardTitle>
@@ -135,7 +196,9 @@ export function PlatformAdminView() {
                   <ChevronDown className="size-4 shrink-0 transition-transform group-open:rotate-180" aria-hidden />
                   <span className="min-w-40 flex-1 font-semibold">{org.organization_name}</span>
                   <span className="text-xs text-muted-foreground">{members.length} users</span>
-                  <Badge variant={org.subscription_status === "active" ? "success" : "neutral"}>{org.subscription_status}</Badge>
+                  <Badge variant={org.subscription_status === "trial" || org.subscription_status === "active" ? "success" : "neutral"}>
+                    {org.subscription_status === "trial" ? "Free trial" : org.subscription_status}
+                  </Badge>
                   <span className="text-xs text-muted-foreground">Expires {date(org.expires_at)}</span>
                   <Button
                     size="sm"
@@ -161,6 +224,9 @@ export function PlatformAdminView() {
                         <Badge variant={user.is_deleted ? "destructive" : user.is_active ? "success" : "neutral"}>
                           {user.is_deleted ? "Deleted" : user.is_active ? "Active" : "Disabled"}
                         </Badge>
+                        {org.subscription_status === "trial" ? (
+                          <Badge variant="warning" title={`Trial expires ${date(org.expires_at)}`}>Using free trial</Badge>
+                        ) : null}
                         <span className="flex-1" />
                         {!user.is_deleted ? (
                           <Button
@@ -327,6 +393,36 @@ export function PlatformAdminView() {
             }}
           >
             {review.isPending ? "Working…" : decision?.action === "approve" ? "Approve and activate" : "Reject reference"}
+          </Button>
+        </div>
+      </Dialog>
+      <Dialog
+        open={templateDecision !== null}
+        title={`${templateDecision?.status === "approved" ? "Approve review of" : "Reject"} ${templateDecision?.name ?? "custom format"}?`}
+        description={templateDecision?.status === "approved"
+          ? "This records that the format was reviewed and can be considered for native import support. It does not change import behavior."
+          : "This records that the format was reviewed and rejected. Add an optional note for the record."}
+        onClose={() => setTemplateDecision(null)}
+      >
+        <label className="grid gap-1 text-sm">
+          Review note (optional)
+          <Input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} />
+        </label>
+        <FormError error={reviewImportTemplate.error} />
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" disabled={reviewImportTemplate.isPending} onClick={() => setTemplateDecision(null)}>Cancel</Button>
+          <Button
+            variant={templateDecision?.status === "rejected" ? "destructive" : "default"}
+            disabled={!templateDecision || reviewImportTemplate.isPending}
+            onClick={() => {
+              if (!templateDecision) return;
+              reviewImportTemplate.mutate(
+                { ...templateDecision, note: reason.trim() },
+                { onSuccess: () => { setTemplateDecision(null); setAuditPage(0); } },
+              );
+            }}
+          >
+            {reviewImportTemplate.isPending ? "Saving…" : "Record review"}
           </Button>
         </div>
       </Dialog>

@@ -34,7 +34,8 @@ public sealed class CloudTransportOptions
     public int MaxMessageBytes { get; init; } = 1_000_000;
     /// <summary>Jobs held in memory between arrival and the worker's next poll. Beyond this the cloud is told the job was NOT accepted.</summary>
     public int MaxQueuedJobs { get; init; } = 1000;
-    public int ConnectTimeoutSeconds { get; init; } = 15;
+    public int ConnectTimeoutSeconds { get; init; } = 10;
+    public int PairingTimeoutSeconds { get; init; } = 10;
     public int MaxConcurrentQueries { get; init; } = 2;
 
     /// <summary>The device token travels in a header, so only TLS is allowed (plain http/ws only for a loopback dev server).</summary>
@@ -303,7 +304,7 @@ public sealed class WebSocketCloudTransport : ICloudTransport, IJobSignal, IDisp
         string deviceName, string agentVersion, HttpClient? http = null, Action<string>? log = null)
     {
         _opt = options; _creds = creds; _queries = queries; _deviceName = deviceName; _agentVersion = agentVersion; _log = log;
-        _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(options.PairingTimeoutSeconds) };
         _querySlots = new SemaphoreSlim(options.MaxConcurrentQueries);
         var b = options.BaseUrl;
         _pairUri = new Uri(b, "api/v1/connectors/pair");
@@ -337,6 +338,11 @@ public sealed class WebSocketCloudTransport : ICloudTransport, IJobSignal, IDisp
     }
 
     // ------------------------------------------------------------------ ICloudTransport
+
+    public async Task ConnectAsync(CancellationToken ct)
+    {
+        _ = await EnsureConnectedAsync(ct);
+    }
 
     public async Task SendHeartbeatAsync(HeartbeatPayload payload, CancellationToken ct)
     {
@@ -393,9 +399,9 @@ public sealed class WebSocketCloudTransport : ICloudTransport, IJobSignal, IDisp
             }
             catch { ws.Dispose(); throw; }
             _ws = ws;
-            _recvCts = new CancellationTokenSource();
-            var token = _recvCts.Token;
-            _ = Task.Run(() => ReceiveLoopAsync(ws, token));
+            var receiveCancellation = new CancellationTokenSource();
+            _recvCts = receiveCancellation;
+            _ = Task.Run(() => ReceiveLoopAsync(ws, receiveCancellation));
             await SendAsync(ws, new JsonObject
             {
                 ["type"] = "register",
@@ -414,9 +420,9 @@ public sealed class WebSocketCloudTransport : ICloudTransport, IJobSignal, IDisp
 
     private void Teardown()
     {
-        try { _recvCts?.Cancel(); } catch { /* already disposed */ }
-        _recvCts?.Dispose(); _recvCts = null;
-        _ws?.Dispose(); _ws = null;
+        var receiveCancellation = Interlocked.Exchange(ref _recvCts, null);
+        try { receiveCancellation?.Cancel(); } catch (ObjectDisposedException) { }
+        Interlocked.Exchange(ref _ws, null)?.Dispose();
     }
 
     private async Task SendAsync(ClientWebSocket ws, JsonNode node, CancellationToken ct)
@@ -430,8 +436,9 @@ public sealed class WebSocketCloudTransport : ICloudTransport, IJobSignal, IDisp
 
     // ------------------------------------------------------------------ inbound
 
-    private async Task ReceiveLoopAsync(ClientWebSocket ws, CancellationToken ct)
+    private async Task ReceiveLoopAsync(ClientWebSocket ws, CancellationTokenSource receiveCancellation)
     {
+        var ct = receiveCancellation.Token;
         var buffer = new byte[16 * 1024];
         try
         {
@@ -461,6 +468,17 @@ public sealed class WebSocketCloudTransport : ICloudTransport, IJobSignal, IDisp
         catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or ObjectDisposedException or IOException)
         {
             _log?.Invoke("Connection to the cloud was lost; it will be re-established.");
+        }
+        finally
+        {
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _ws, null, ws), ws))
+            {
+                Interlocked.CompareExchange(ref _recvCts, null, receiveCancellation);
+                ws.Dispose();
+                _log?.Invoke("Cloud connection closed; reconnecting.");
+                try { _jobSignal.Release(); } catch (ObjectDisposedException) { }
+            }
+            receiveCancellation.Dispose();
         }
     }
 

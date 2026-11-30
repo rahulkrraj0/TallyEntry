@@ -832,28 +832,54 @@ def _parse_tax_invoice_workbook(
     return out
 
 
-def parse_sheet(data: bytes, filename: str, default_type: str | None, name_hint: str, sales_party_ledger: str | None = None) -> Parsed:
+def parse_sheet(
+    data: bytes,
+    filename: str,
+    default_type: str | None,
+    name_hint: str,
+    sales_party_ledger: str | None = None,
+    column_mapping: dict[str, str] | None = None,
+) -> Parsed:
     rows = _read_rows(data, filename)
     if len(rows) > MAX_ROWS:
         raise DocumentError(422, f"The sheet has {len(rows)} rows; at most {MAX_ROWS} can be imported at once.")
-    tax_invoice = _parse_tax_invoice_workbook(rows, name_hint, sales_party_ledger)
-    if tax_invoice is not None:
-        return tax_invoice
-    header_at = next((i for i, row in enumerate(rows[:30]) if _vouchrit_columns(row).get("party") is not None), None)
-    if header_at is not None:
-        return _parse_vouchrit_template(rows, header_at, filename, name_hint)
-    journal_header = next((i for i, row in enumerate(rows[:30]) if any(_header_key(c) == "reference no invoice no" for c in row)), None)
-    if journal_header is not None:
-        return _parse_journal_template(rows, journal_header, filename, name_hint)
+    if column_mapping is None:
+        tax_invoice = _parse_tax_invoice_workbook(rows, name_hint, sales_party_ledger)
+        if tax_invoice is not None:
+            return tax_invoice
+        header_at = next((i for i, row in enumerate(rows[:30]) if _vouchrit_columns(row).get("party") is not None), None)
+        if header_at is not None:
+            return _parse_vouchrit_template(rows, header_at, filename, name_hint)
+        journal_header = next((i for i, row in enumerate(rows[:30]) if any(_header_key(c) == "reference no invoice no" for c in row)), None)
+        if journal_header is not None:
+            return _parse_journal_template(rows, journal_header, filename, name_hint)
     header_at = next((i for i, r in enumerate(rows) if any(str(c or "").strip() for c in r)), None)
     if header_at is None:
         raise DocumentError(422, "The sheet is empty.")
     col: dict[str, int] = {}
-    for j, cell in enumerate(rows[header_at]):
-        key = str(cell or "").strip().lower()
-        for field_name, names in _ALIASES.items():
-            if key in names and field_name not in col:
-                col[field_name] = j
+    if column_mapping is not None:
+        normalized_mapping = {_header_key(value): field for field, value in column_mapping.items()}
+        header_at = next(
+            (
+                index for index, row in enumerate(rows[:30])
+                if {"date", "ledger", "debit", "credit"} <= {
+                    normalized_mapping.get(_header_key(cell), "") for cell in row
+                }
+            ),
+            None,
+        )
+        if header_at is None:
+            raise DocumentError(422, "Could not find the mapped Date, Ledger, Debit, and Credit columns in this file.")
+        for index, cell in enumerate(rows[header_at]):
+            field_name = normalized_mapping.get(_header_key(cell))
+            if field_name and field_name not in col:
+                col[field_name] = index
+    else:
+        for j, cell in enumerate(rows[header_at]):
+            key = str(cell or "").strip().lower()
+            for field_name, names in _ALIASES.items():
+                if key in names and field_name not in col:
+                    col[field_name] = j
     missing = [f for f in ("date", "ledger", "debit", "credit") if f not in col]
     if missing:
         raise DocumentError(422, f"Missing column(s): {', '.join(missing)}. Expected a header row with Date, Ledger, Debit, Credit "
@@ -1481,3 +1507,81 @@ def parse_invoice_pdf(
         logger.exception("Could not extract invoice text from PDF")
         raise DocumentError(422, "The PDF could not be read. Upload a valid, unencrypted PDF and try again.") from exc
     return parse_invoice_pdf_pages(pages, name_hint, target_company_gstin, voucher_type, services)
+
+
+def parse_invoice_pdf_template(
+    data: bytes, mapping: dict[str, str], name_hint: str
+) -> Parsed:
+    """Parse one selectable-text PDF invoice using user-supplied literal field labels."""
+    try:
+        import pdfplumber
+    except ImportError as exc:
+        raise DocumentError(503, "PDF invoice import needs the 'pdfplumber' package on the server.") from exc
+    try:
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            if len(pdf.pages) > MAX_PDF_PAGES:
+                raise DocumentError(422, f"The PDF has more than {MAX_PDF_PAGES} pages; split it and try again.")
+            text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+    except DocumentError:
+        raise
+    except Exception as exc:
+        logger.exception("Could not read a custom-mapped invoice PDF")
+        raise DocumentError(422, "The PDF could not be read. Check that it is not damaged or password-protected.") from exc
+    if len(text) > MAX_PDF_TEXT_CHARS:
+        raise DocumentError(422, "The PDF contains too much text to import.")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        raise DocumentError(422, "No selectable text was found in the PDF. Scanned PDFs need OCR before import.")
+
+    def value_for(field_name: str) -> str:
+        label = (mapping.get(field_name) or "").strip().rstrip(":#- ")
+        if not label:
+            return ""
+        pattern = re.compile(rf"^\s*{re.escape(label)}(?:\s*[:#-]\s*|\s+)(.*?)\s*$", re.IGNORECASE)
+        for line in lines:
+            match = pattern.match(line)
+            if match and match.group(1).strip():
+                return match.group(1).strip()
+        return ""
+
+    index = 1
+    voucher_type = value_for("type")
+    when = _cell_date(value_for("date"))
+    reference = value_for("number") or f"PDF-{name_hint}-{index}"
+    narration = value_for("narration") or f"Imported invoice {reference}"
+    draft = Draft(
+        index=index,
+        voucher_type=voucher_type,
+        date=when,
+        reference=reference[:255],
+        narration=narration[:2000],
+    )
+    required = ("date", "type", "debit_ledger", "debit_amount", "credit_ledger", "credit_amount")
+    for field_name in required:
+        if not value_for(field_name):
+            draft.errors.append(
+                f"Could not find a value after the configured PDF label '{mapping.get(field_name, field_name)}'."
+            )
+    for ledger_field, amount_field, is_debit in (
+        ("debit_ledger", "debit_amount", True),
+        ("credit_ledger", "credit_amount", False),
+    ):
+        ledger, raw_amount = value_for(ledger_field), value_for(amount_field)
+        if not ledger or not raw_amount:
+            continue
+        try:
+            raw_amount = raw_amount.replace("₹", "").replace("Rs.", "").replace("Rs", "").strip()
+            amount = _template_amount(raw_amount, 1, amount_field.replace("_", " ").title())
+            if amount <= 0:
+                raise ValueError(f"Row 1: {amount_field.replace('_', ' ').title()} must be greater than zero.")
+        except ValueError as exc:
+            draft.errors.append(str(exc))
+            continue
+        draft.lines.append(Line(ledger=ledger[:255], amount=amount, is_debit=is_debit))
+    if draft.lines:
+        draft.invoice_total = draft.lines[0].amount
+    validate(draft)
+    return Parsed(
+        vouchers=[draft],
+        warnings=["PDF text fields were read using your saved labels. Verify the values and balanced voucher lines before posting."],
+    )

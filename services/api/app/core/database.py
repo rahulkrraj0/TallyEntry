@@ -35,6 +35,7 @@ async def create_all() -> None:
     import app.domains.companies.models  # noqa: F401
     import app.domains.connectors.models  # noqa: F401
     import app.domains.documents.models  # noqa: F401
+    import app.domains.import_templates  # noqa: F401
     import app.domains.jobs.models  # noqa: F401
 
     async with engine.begin() as conn:
@@ -43,6 +44,8 @@ async def create_all() -> None:
         await conn.run_sync(_upgrade_company_gst)
         await conn.run_sync(_upgrade_bank_import_voucher_type)
         await conn.run_sync(_upgrade_bank_import_account_number)
+        await conn.run_sync(_upgrade_bank_import_template_id)
+        await conn.run_sync(_upgrade_import_template_review)
         await conn.run_sync(_upgrade_user_contact_phone)
         await conn.run_sync(_upgrade_user_deleted_at)
 
@@ -74,6 +77,26 @@ def _upgrade_bank_import_account_number(conn) -> None:
     columns = {column["name"] for column in inspect(conn).get_columns("bank_imports")}
     if "bank_account_number" not in columns:
         conn.execute(text("ALTER TABLE bank_imports ADD COLUMN bank_account_number VARCHAR(64)"))
+
+
+def _upgrade_bank_import_template_id(conn) -> None:
+    columns = {column["name"] for column in inspect(conn).get_columns("bank_imports")}
+    if "template_id" not in columns:
+        column_type = "UUID" if conn.dialect.name == "postgresql" else "CHAR(32)"
+        conn.execute(text(f"ALTER TABLE bank_imports ADD COLUMN template_id {column_type}"))
+
+
+def _upgrade_import_template_review(conn) -> None:
+    columns = {column["name"] for column in inspect(conn).get_columns("import_templates")}
+    for name, sql_type, default in (
+        ("successful_uses", "INTEGER", " NOT NULL DEFAULT 0"),
+        ("review_status", "VARCHAR(16)", " NOT NULL DEFAULT 'none'"),
+        ("reviewed_at", "TIMESTAMP", ""),
+        ("reviewed_by", "VARCHAR(64)", ""),
+        ("review_note", "VARCHAR(500)", ""),
+    ):
+        if name not in columns:
+            conn.execute(text(f"ALTER TABLE import_templates ADD COLUMN {name} {sql_type}{default}"))
 
 
 def _upgrade_user_contact_phone(conn) -> None:

@@ -14,19 +14,27 @@ export function ConnectorStatusPill() {
   if (isPending) return <Skeleton className="h-6 w-24" />;
   if (isError) return <Badge variant="warning">Status unknown</Badge>;
 
-  const connector = active
-    ? connectors.find((c) => c.id === active.connector_id)
-    : connectors.length === 1
-      ? connectors[0]
-      : undefined;
+  const connector = active ? connectors.find((c) => c.id === active.connector_id) : undefined;
 
-  if (!connector) return null;
-  if (connector.revoked) return <Badge variant="destructive">Connector revoked</Badge>;
+  if (active && !connector) return <Badge variant="warning">Company connector unavailable</Badge>;
+  if (!active && connectors.length === 0) return <Badge variant="warning">No connector registered</Badge>;
+  if (!active && connectors.length > 1) {
+    const onlineCount = connectors.filter((item) => item.online && !item.revoked).length;
+    return (
+      <Badge variant={onlineCount > 0 ? "success" : "destructive"}>
+        <span aria-hidden className={`size-1.5 rounded-full ${onlineCount > 0 ? "bg-success" : "bg-destructive"}`} />
+        {onlineCount > 0 ? `${onlineCount} connector${onlineCount === 1 ? "" : "s"} online` : "All connectors offline"}
+      </Badge>
+    );
+  }
+  const displayedConnector = connector ?? connectors[0];
+  if (!displayedConnector) return <Badge variant="warning">No connector registered</Badge>;
+  if (displayedConnector.revoked) return <Badge variant="destructive">Connector revoked</Badge>;
 
   return (
-    <Badge variant={connector.online ? "success" : "destructive"} title={connector.name}>
-      <span aria-hidden className={`size-1.5 rounded-full ${connector.online ? "bg-success" : "bg-destructive"}`} />
-      {connector.online ? "Connector online" : "Connector offline"}
+    <Badge variant={displayedConnector.online ? "success" : "destructive"} title={displayedConnector.name}>
+      <span aria-hidden className={`size-1.5 rounded-full ${displayedConnector.online ? "bg-success" : "bg-destructive"}`} />
+      {displayedConnector.online ? "Connector online" : "Connector offline"}
     </Badge>
   );
 }

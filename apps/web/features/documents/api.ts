@@ -161,13 +161,14 @@ export function useImportPreview(
   companyId: string,
   documentId: string | null,
   checkTally: boolean,
-  options: { targetCompanyId?: string; sourceCompanyGstin?: string; salesPartyLedger?: string; voucherType?: string } = {},
+  options: { targetCompanyId?: string; sourceCompanyGstin?: string; salesPartyLedger?: string; voucherType?: string; templateId?: string } = {},
 ) {
   const params = new URLSearchParams({ check_tally: String(checkTally) });
   if (options.targetCompanyId) params.set("target_company_id", options.targetCompanyId);
   if (options.sourceCompanyGstin) params.set("source_company_gstin", options.sourceCompanyGstin);
   if (options.salesPartyLedger) params.set("sales_party_ledger", options.salesPartyLedger);
   if (options.voucherType) params.set("voucher_type", options.voucherType);
+  if (options.templateId) params.set("template_id", options.templateId);
   return useQuery({
     queryKey: ["companies", companyId, "documents", documentId, "preview", checkTally, options],
     enabled: Boolean(documentId),
@@ -189,6 +190,7 @@ export function usePostDocumentImport(companyId: string, documentId: string) {
       source_company_gstin?: string;
       sales_party_ledger?: string;
       voucher_type?: string;
+      template_id?: string;
     }) =>
       apiRequest(`/companies/${companyId}/documents/${documentId}/import/post`, importPostResultSchema, {
         method: "POST",

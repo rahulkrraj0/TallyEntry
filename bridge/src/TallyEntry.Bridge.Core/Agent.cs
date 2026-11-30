@@ -54,6 +54,7 @@ public sealed class JsonFileEventOutbox : IEventOutbox
 
 public interface ICloudTransport
 {
+    Task ConnectAsync(CancellationToken ct) => Task.CompletedTask;
     Task<PairingResult> ExchangePairingCodeAsync(string code, string deviceId, string deviceName, CancellationToken ct);
     Task SendHeartbeatAsync(HeartbeatPayload payload, CancellationToken ct);
     Task<IReadOnlyList<JobEnvelope>> PollJobsAsync(CancellationToken ct);
@@ -76,6 +77,10 @@ public sealed class ConnectorAgent(ConnectorConfig config, ICloudTransport cloud
         creds.Save(c); // stored encrypted; never embedded in the installer
         return c;
     }
+
+    public void ForgetCredentials() => creds.Delete();
+
+    public Task ConnectAsync(CancellationToken ct) => cloud.ConnectAsync(ct);
 
     public async Task<HeartbeatPayload> SendHeartbeatAsync(CancellationToken ct)
     {

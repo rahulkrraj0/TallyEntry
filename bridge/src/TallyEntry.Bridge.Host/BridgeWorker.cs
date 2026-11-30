@@ -12,7 +12,8 @@ public delegate string? PairingCodeProvider();
 /// Failures back off exponentially with jitter and never stop the service. Logs job ids and error codes only, never accounting payloads.
 /// </summary>
 public sealed class BridgeWorker(ConnectorAgent agent, JobProcessor processor, BridgeSettings settings, PairingCodeProvider pairingCode,
-                                 ILogger<BridgeWorker> log, TimeProvider? time = null, Func<double>? jitter = null, IJobSignal? signal = null) : BackgroundService
+                                 ILogger<BridgeWorker> log, TimeProvider? time = null, Func<double>? jitter = null, IJobSignal? signal = null,
+                                 BridgeConnectionStatusStore? connectionStatus = null) : BackgroundService
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Func<double> _jitter = jitter ?? Random.Shared.NextDouble;
@@ -28,11 +29,42 @@ public sealed class BridgeWorker(ConnectorAgent agent, JobProcessor processor, B
 
     public async Task<bool> TryPairAsync(CancellationToken ct)
     {
-        try { await agent.EnsurePairedAsync(pairingCode(), ct); _paired = true; return true; }
+        try
+        {
+            await agent.EnsurePairedAsync(pairingCode(), ct);
+            await agent.ConnectAsync(ct);
+            _paired = true;
+            _failures = 0;
+            SetConnectionStatus(true, "Authenticated connection to the website is active.");
+            return true;
+        }
         catch (BridgeException ex) when (ex.Code == "NOT_PAIRED")
-        { log.LogWarning("Connector is not paired. Set TallyEntryBridge:PairingCode to the one-time code shown in the TallyEntry web app."); return false; }
-        catch (BridgeException ex) { log.LogError("Pairing failed: {Code} {Message}", ex.Code, ex.Message); return false; }
-        catch (Exception ex) when (ex is not OperationCanceledException) { log.LogError("Pairing could not reach the cloud: {Message}", ex.Message); return false; }
+        {
+            SetConnectionStatus(false, "Not paired. Enter a new connector code from the website.");
+            log.LogWarning("Connector is not paired. Set TallyEntryBridge:PairingCode to the one-time code shown in the TallyEntry web app.");
+            return false;
+        }
+        catch (BridgeException ex) when (ex.Code == "DEVICE_TOKEN_REJECTED")
+        {
+            agent.ForgetCredentials();
+            _paired = false;
+            _nextHeartbeat = DateTimeOffset.MinValue;
+            SetConnectionStatus(false, "The website rejected this device. Enter a fresh connector code to re-pair.");
+            log.LogError("The website rejected the saved device credentials ({Code}). A new pairing code is required.", ex.Code);
+            return false;
+        }
+        catch (BridgeException ex)
+        {
+            SetConnectionStatus(false, $"Pairing failed: {ex.Message}");
+            log.LogError("Pairing failed: {Code} {Message}", ex.Code, ex.Message);
+            return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            SetConnectionStatus(false, $"Pairing could not reach the cloud: {ex.Message}");
+            log.LogError("Pairing could not reach the cloud: {Message}", ex.Message);
+            return false;
+        }
     }
 
     /// <summary>One loop iteration. Returns how long to wait before the next one. Never throws except on cancellation.</summary>
@@ -43,7 +75,16 @@ public sealed class BridgeWorker(ConnectorAgent agent, JobProcessor processor, B
         var now = _time.GetUtcNow();
         if (now >= _nextHeartbeat)
         {
-            try { await agent.SendHeartbeatAsync(ct); _nextHeartbeat = now + TimeSpan.FromSeconds(settings.HeartbeatIntervalSeconds); }
+            try
+            {
+                await agent.SendHeartbeatAsync(ct);
+                _nextHeartbeat = now + TimeSpan.FromSeconds(settings.HeartbeatIntervalSeconds);
+                SetConnectionStatus(true, "Connected to the website with the saved device credentials.");
+            }
+            catch (BridgeException ex) when (ex.Code == "DEVICE_TOKEN_REJECTED")
+            {
+                return HandleRejectedCredentials(ex);
+            }
             catch (Exception ex) when (ex is not OperationCanceledException) { log.LogWarning("Heartbeat failed: {Message}", ex.Message); }
         }
         try
@@ -51,21 +92,51 @@ public sealed class BridgeWorker(ConnectorAgent agent, JobProcessor processor, B
             await agent.RunOnceAsync(ct);
             if (_failures > 0) log.LogInformation("Cloud reachable again after {Failures} failed tick(s).", _failures);
             _failures = 0;
+            SetConnectionStatus(true, "Connected to the website with the saved device credentials.");
             return TimeSpan.FromSeconds(settings.PollIntervalSeconds);
+        }
+        catch (BridgeException ex) when (ex.Code == "DEVICE_TOKEN_REJECTED")
+        {
+            return HandleRejectedCredentials(ex);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             log.LogWarning("Job poll failed: {Message}", ex.Message);
+            SetConnectionStatus(false, $"Website connection failed: {ex.Message}");
             return Backoff();
         }
     }
 
-    /// <summary>poll * 2^failures, capped at MaxBackoffSeconds, with +/-20% jitter so many connectors don't hit a recovering cloud together.</summary>
+    private TimeSpan HandleRejectedCredentials(BridgeException exception)
+    {
+        agent.ForgetCredentials();
+        _paired = false;
+        _nextHeartbeat = DateTimeOffset.MinValue;
+        SetConnectionStatus(false, "The website rejected this device. Enter a fresh connector code to re-pair.");
+        log.LogError("The website rejected the saved device credentials ({Code}). A new pairing code is required.", exception.Code);
+        return Backoff();
+    }
+
+    private void SetConnectionStatus(bool connected, string message)
+    {
+        if (connectionStatus is null)
+            return;
+        try
+        {
+            connectionStatus.Write(connected, message);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.LogError(ex, "Could not update the Bridge connection status file.");
+        }
+    }
+
+    /// <summary>poll * 2^(failures-1), capped at MaxBackoffSeconds, with +/-20% jitter so the first retry is prompt.</summary>
     private TimeSpan Backoff()
     {
         _failures++;
         var cap = settings.MaxBackoffSeconds;
-        var secs = Math.Min(settings.PollIntervalSeconds * Math.Pow(2, Math.Min(_failures, 20)), cap);
+        var secs = Math.Min(settings.PollIntervalSeconds * Math.Pow(2, Math.Min(_failures - 1, 20)), cap);
         secs = Math.Min(secs * (0.8 + 0.4 * _jitter()), cap);
         return TimeSpan.FromSeconds(Math.Max(1, secs));
     }
@@ -98,7 +169,13 @@ public sealed class BridgeWorker(ConnectorAgent agent, JobProcessor processor, B
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            SetConnectionStatus(false, $"Bridge stopped after an error: {ex.Message}");
+            throw;
+        }
         // A job interrupted by shutdown stays Processing on disk and is recovered as UNCERTAIN, then reconciled, on next start.
         log.LogInformation("TallyEntry Bridge stopped.");
+        SetConnectionStatus(false, "Bridge service stopped.");
     }
 }

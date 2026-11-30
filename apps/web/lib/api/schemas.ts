@@ -206,6 +206,24 @@ export const adminAuditPageSchema = z.object({
   offset: z.number(),
 });
 
+export const importTemplateReviewSchema = z.object({
+  id: z.string().uuid(),
+  organization_id: z.string().uuid(),
+  organization_name: z.string(),
+  company_id: z.string().uuid(),
+  company_name: z.string(),
+  name: z.string(),
+  kind: z.enum(["bank_statement", "invoice"]),
+  file_format: z.enum(["spreadsheet", "pdf"]),
+  mapping: z.record(z.string(), z.string()),
+  successful_uses: z.number(),
+  review_status: z.enum(["none", "pending", "approved", "rejected"]),
+  created_at: z.string(),
+  reviewed_at: z.string().nullable(),
+  reviewed_by: z.string().nullable(),
+  review_note: z.string().nullable(),
+});
+
 export const messageSchema = z.object({ message: z.string() });
 
 /** POST /auth/login: a finished session, or a token for the second step when two-factor is on. */

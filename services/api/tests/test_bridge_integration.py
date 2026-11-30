@@ -324,6 +324,43 @@ def test_company_label_is_editable_without_renaming_tally_company(server, api, w
     assert api.get(f"/companies/{company_id}").json()["gstin"] == "03ABCDE1234F1Z5"
 
 
+def test_admin_can_reassign_company_from_a_revoked_connector(server, api, ws_url, org_id):
+    revoked_id, _, company_id = setup_company(server, api, ws_url, org_id)
+    assert api.post(f"/connectors/{revoked_id}/revoke").status_code == 200
+    assert api.get(f"/companies/{company_id}/bank-imports").status_code == 409
+
+    replacement = new_connector(api)
+    assigned = api.patch(
+        f"/companies/{company_id}/connector",
+        json={"connector_id": replacement["id"]},
+    )
+    assert assigned.status_code == 200, assigned.text
+    assert assigned.json()["connector_id"] == replacement["id"]
+    assert api.get(f"/companies/{company_id}/bank-imports").status_code == 200
+
+    rejected = api.patch(
+        f"/companies/{company_id}/connector",
+        json={"connector_id": revoked_id},
+    )
+    assert rejected.status_code == 409
+    missing = api.patch(
+        f"/companies/{company_id}/connector",
+        json={"connector_id": str(uuid.uuid4())},
+    )
+    assert missing.status_code == 404
+
+
+def test_company_is_auto_assigned_when_only_one_active_connector_remains(server, api, ws_url, org_id):
+    revoked_id, _, company_id = setup_company(server, api, ws_url, org_id)
+    assert api.post(f"/connectors/{revoked_id}/revoke").status_code == 200
+    replacement = new_connector(api)
+
+    imports = api.get(f"/companies/{company_id}/bank-imports")
+    assert imports.status_code == 200, imports.text
+    company = next(item for item in api.get("/companies").json() if item["id"] == company_id)
+    assert company["connector_id"] == replacement["id"]
+
+
 def test_connector_logs_record_registration_and_rename(server, api):
     connector = new_connector(api)
     assert api.patch(f"/connectors/{connector['id']}", json={"name": "Renamed PC"}).status_code == 200

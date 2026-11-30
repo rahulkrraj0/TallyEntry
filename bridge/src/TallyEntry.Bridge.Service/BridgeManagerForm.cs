@@ -17,12 +17,15 @@ internal sealed class BridgeManagerForm : Form
     private const string ExecutableName = "TallyEntryBridge-Setup.exe";
     private static readonly string InstallDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "TallyEntry", "Bridge");
+    private static readonly HttpClient CloudHealthClient = new() { Timeout = TimeSpan.FromSeconds(3) };
 
     private readonly TextBox _cloudUrl = new();
     private readonly TextBox _tallyHost = new();
     private readonly NumericUpDown _tallyPort = new();
     private readonly TextBox _pairingCode = new();
     private readonly Label _serviceStatus = new();
+    private readonly Label _cloudStatus = new();
+    private readonly Label _connectorStatus = new();
     private readonly Label _tallyStatus = new();
     private readonly Label _dotnetStatus = new();
     private readonly Button _saveButton = new();
@@ -30,19 +33,23 @@ internal sealed class BridgeManagerForm : Form
     private readonly Button _stopButton = new();
     private readonly Button _dotnetButton = new();
     private readonly System.Windows.Forms.Timer _statusTimer = new();
+    private readonly ToolTip _statusToolTip = new();
     private bool _checkingStatus;
+    private bool _serviceOperationInProgress;
+    private ServiceState _serviceState;
 
     public BridgeManagerForm()
     {
-        Text = "TallyEntry Bridge Setup";
+        Text = "TallyEntry Bridge";
         Width = 620;
-        Height = 580;
-        MinimumSize = new Size(580, 540);
+        Height = 700;
+        MinimumSize = new Size(580, 660);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 9F);
 
         BuildLayout();
         LoadSettings();
+        _serviceState = QueryServiceState();
         UpdateServiceButtons();
         UpdateDotnetStatus();
 
@@ -63,7 +70,7 @@ internal sealed class BridgeManagerForm : Form
             Dock = DockStyle.Fill,
             Padding = new Padding(20),
             ColumnCount = 2,
-            RowCount = 11,
+            RowCount = 13,
             AutoSize = false
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 155));
@@ -73,13 +80,14 @@ internal sealed class BridgeManagerForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
         var title = new Label
         {
             Text = "TallyEntry Bridge",
@@ -90,7 +98,7 @@ internal sealed class BridgeManagerForm : Form
         root.Controls.Add(title, 0, 0);
         root.SetColumnSpan(title, 2);
 
-        AddField(root, "Cloud base URL", _cloudUrl, 1);
+        AddField(root, "TallyEntry API URL", _cloudUrl, 1);
         AddField(root, "Tally host / IP", _tallyHost, 2);
         _tallyPort.Minimum = 1;
         _tallyPort.Maximum = 65535;
@@ -100,19 +108,30 @@ internal sealed class BridgeManagerForm : Form
         _pairingCode.UseSystemPasswordChar = true;
         AddField(root, "Website connector code", _pairingCode, 4);
 
+        root.Controls.Add(CreateCaption("Cloud API"), 0, 5);
+        _cloudStatus.Dock = DockStyle.Fill;
+        _cloudStatus.TextAlign = ContentAlignment.MiddleLeft;
+        root.Controls.Add(_cloudStatus, 1, 5);
+
+        root.Controls.Add(CreateCaption("Website connector"), 0, 6);
+        _connectorStatus.Dock = DockStyle.Fill;
+        _connectorStatus.TextAlign = ContentAlignment.MiddleLeft;
+        _connectorStatus.AutoEllipsis = true;
+        root.Controls.Add(_connectorStatus, 1, 6);
+
         var serviceCaption = CreateCaption("Bridge service");
-        root.Controls.Add(serviceCaption, 0, 5);
+        root.Controls.Add(serviceCaption, 0, 7);
         _serviceStatus.Dock = DockStyle.Fill;
         _serviceStatus.TextAlign = ContentAlignment.MiddleLeft;
-        root.Controls.Add(_serviceStatus, 1, 5);
+        root.Controls.Add(_serviceStatus, 1, 7);
 
         var tallyCaption = CreateCaption("Tally connection");
-        root.Controls.Add(tallyCaption, 0, 6);
+        root.Controls.Add(tallyCaption, 0, 8);
         _tallyStatus.Dock = DockStyle.Fill;
         _tallyStatus.TextAlign = ContentAlignment.MiddleLeft;
-        root.Controls.Add(_tallyStatus, 1, 6);
+        root.Controls.Add(_tallyStatus, 1, 8);
 
-        root.Controls.Add(CreateCaption(".NET 8 SDK"), 0, 7);
+        root.Controls.Add(CreateCaption(".NET 8 SDK"), 0, 9);
         var dotnetActions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight };
         _dotnetStatus.AutoSize = true;
         _dotnetStatus.TextAlign = ContentAlignment.MiddleLeft;
@@ -121,17 +140,17 @@ internal sealed class BridgeManagerForm : Form
         _dotnetButton.Click += async (_, _) => await InstallDotnetSdkAsync();
         dotnetActions.Controls.Add(_dotnetStatus);
         dotnetActions.Controls.Add(_dotnetButton);
-        root.Controls.Add(dotnetActions, 1, 7);
+        root.Controls.Add(dotnetActions, 1, 9);
 
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight };
         _saveButton.Text = "Install to this PC / Save and Connect";
         _saveButton.AutoSize = true;
         _saveButton.Click += async (_, _) => await SaveAndStartAsync();
-        var checkButton = new Button { Text = "Check Tally now", AutoSize = true };
-        checkButton.Click += async (_, _) => await CheckTallyAsync();
+        var checkButton = new Button { Text = "Check connections now", AutoSize = true };
+        checkButton.Click += async (_, _) => await RefreshStatusAsync();
         actions.Controls.Add(_saveButton);
         actions.Controls.Add(checkButton);
-        root.Controls.Add(actions, 0, 8);
+        root.Controls.Add(actions, 0, 10);
         root.SetColumnSpan(actions, 2);
 
         var serviceActions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight };
@@ -143,7 +162,7 @@ internal sealed class BridgeManagerForm : Form
         _stopButton.Click += async (_, _) => await StopServiceAsync();
         serviceActions.Controls.Add(_startButton);
         serviceActions.Controls.Add(_stopButton);
-        root.Controls.Add(serviceActions, 0, 9);
+        root.Controls.Add(serviceActions, 0, 11);
         root.SetColumnSpan(serviceActions, 2);
 
         var note = new Label
@@ -153,7 +172,7 @@ internal sealed class BridgeManagerForm : Form
             ForeColor = SystemColors.GrayText,
             TextAlign = ContentAlignment.MiddleLeft
         };
-        root.Controls.Add(note, 0, 10);
+        root.Controls.Add(note, 0, 12);
         root.SetColumnSpan(note, 2);
 
         Controls.Add(root);
@@ -217,6 +236,8 @@ internal sealed class BridgeManagerForm : Form
             Directory.CreateDirectory(InstallDirectory);
 
             var service = QueryServiceState();
+            if (service is ServiceState.StartPending or ServiceState.StopPending)
+                service = await WaitForServiceToSettleAsync();
             if (service == ServiceState.Running)
             {
                 await RunScAsync("stop", ServiceName);
@@ -237,8 +258,11 @@ internal sealed class BridgeManagerForm : Form
             var root = JsonNode.Parse(json) ?? throw new InvalidDataException("The bridge configuration is empty.");
             var section = root["TallyEntryBridge"] as JsonObject
                 ?? throw new InvalidDataException("TallyEntryBridge settings are missing.");
+            var oldPairingCode = section["PairingCode"]?.GetValue<string>() ?? "";
             section["CloudBaseUrl"] = _cloudUrl.Text.Trim();
             var pairingCode = _pairingCode.Text.Trim();
+            var rePairing = !string.IsNullOrWhiteSpace(pairingCode)
+                && !string.Equals(oldPairingCode, pairingCode, StringComparison.Ordinal);
             section["PairingCode"] = pairingCode;
             var endpoints = section["ApprovedEndpoints"] as JsonArray ?? new JsonArray();
             if (section["ApprovedEndpoints"] is null)
@@ -248,6 +272,21 @@ internal sealed class BridgeManagerForm : Form
             var firstEndpoint = endpoints[0] as JsonObject ?? throw new InvalidDataException("The first Tally endpoint must be an object.");
             firstEndpoint["Host"] = host;
             firstEndpoint["Port"] = (int)_tallyPort.Value;
+
+            if (rePairing)
+            {
+                var dataDirectory = section["DataDir"]?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(dataDirectory))
+                    dataDirectory = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                        "TallyEntry",
+                        "Bridge");
+                if (!Path.IsPathRooted(dataDirectory))
+                    dataDirectory = Path.GetFullPath(dataDirectory, InstallDirectory);
+                var credentialsFile = Path.Combine(dataDirectory, "device.cred");
+                if (File.Exists(credentialsFile))
+                    File.Delete(credentialsFile);
+            }
 
             var configTemp = installConfig + ".tmp";
             await File.WriteAllTextAsync(configTemp, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
@@ -274,6 +313,7 @@ internal sealed class BridgeManagerForm : Form
             await RunScAsync("failure", ServiceName, "reset=", "86400", "actions=", "restart/5000/restart/30000/restart/60000");
             await SetDataDirectoryPermissionsAsync(root);
             await RunScAsync("start", ServiceName);
+            await WaitForServiceStateAsync(ServiceState.Running);
 
             try
             {
@@ -285,7 +325,8 @@ internal sealed class BridgeManagerForm : Form
                     "TallyEntry Bridge", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
 
-            MessageBox.Show(this, $"Bridge settings, including the pairing code, were saved to:\r\n{installConfig}\r\n\r\nThe service is set to start automatically with Windows.",
+            MessageBox.Show(this, $"Bridge settings, including the pairing code, were saved to:\r\n{installConfig}\r\n\r\nThe service is set to start automatically with Windows."
+                    + (rePairing ? "\r\n\r\nThe new connector code will replace this PC's saved credentials. Existing Bridge job history is preserved." : ""),
                 "TallyEntry Bridge", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception or JsonException)
@@ -305,7 +346,7 @@ internal sealed class BridgeManagerForm : Form
         SetBusy(true);
         try
         {
-            var state = QueryServiceState();
+            var state = await WaitForServiceToSettleAsync();
             if (state == ServiceState.NotInstalled)
             {
                 MessageBox.Show(this, "Save the settings first to install the Bridge service.", "TallyEntry Bridge",
@@ -317,7 +358,12 @@ internal sealed class BridgeManagerForm : Form
                 await RunScAsync("stop", ServiceName);
                 await WaitForServiceStateAsync(ServiceState.Stopped);
             }
+            else if (state != ServiceState.Stopped)
+            {
+                throw new InvalidOperationException("The Bridge service is not in a state that can be started.");
+            }
             await RunScAsync("start", ServiceName);
+            await WaitForServiceStateAsync(ServiceState.Running);
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {
@@ -336,7 +382,8 @@ internal sealed class BridgeManagerForm : Form
         SetBusy(true);
         try
         {
-            if (QueryServiceState() == ServiceState.Running)
+            var state = await WaitForServiceToSettleAsync();
+            if (state == ServiceState.Running)
             {
                 await RunScAsync("stop", ServiceName);
                 await WaitForServiceStateAsync(ServiceState.Stopped);
@@ -362,27 +409,120 @@ internal sealed class BridgeManagerForm : Form
         try
         {
             var state = QueryServiceState();
+            _serviceState = state;
             _serviceStatus.Text = state switch
             {
                 ServiceState.Running => "Running in the background",
-                ServiceState.Stopped => "Installed, but stopped",
+                ServiceState.Stopped => "Installed, but stopped — click Start / Restart",
+                ServiceState.StartPending => "Starting",
+                ServiceState.StopPending => "Stopping",
                 ServiceState.NotInstalled => "Not installed",
-                _ => "Starting or stopping"
+                _ => "Service state unavailable"
             };
             _serviceStatus.ForeColor = state == ServiceState.Running ? Color.DarkGreen : Color.DarkOrange;
             UpdateServiceButtons();
-            await CheckTallyAsync();
+            await Task.WhenAll(CheckCloudApiAsync(), CheckTallyAsync());
+            RefreshWebsiteConnectorStatus(state);
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {
             _serviceStatus.Text = $"Status unavailable: {ex.Message}";
             _serviceStatus.ForeColor = Color.DarkRed;
+            _cloudStatus.Text = "Status unavailable";
+            _cloudStatus.ForeColor = Color.DarkRed;
+            _connectorStatus.Text = "Status unavailable";
+            _connectorStatus.ForeColor = Color.DarkRed;
             _tallyStatus.Text = "Not connected";
             _tallyStatus.ForeColor = Color.DarkRed;
         }
         finally
         {
             _checkingStatus = false;
+        }
+    }
+
+    private void RefreshWebsiteConnectorStatus(ServiceState serviceState)
+    {
+        if (serviceState != ServiceState.Running)
+        {
+            _connectorStatus.Text = "Bridge service is not running";
+            _connectorStatus.ForeColor = Color.DarkOrange;
+            _statusToolTip.SetToolTip(_connectorStatus, "Start the Bridge service to connect this PC to the website.");
+            return;
+        }
+
+        try
+        {
+            var config = JsonNode.Parse(File.ReadAllText(ExistingConfigPath()))
+                ?? throw new InvalidDataException("The Bridge settings are empty.");
+            var configuredDirectory = config["TallyEntryBridge"]?["DataDir"]?.GetValue<string>();
+            var dataDirectory = string.IsNullOrWhiteSpace(configuredDirectory)
+                ? Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                    "TallyEntry",
+                    "Bridge")
+                : configuredDirectory;
+            if (!Path.IsPathRooted(dataDirectory))
+                dataDirectory = Path.GetFullPath(dataDirectory, InstallDirectory);
+            var statusPath = Path.Combine(dataDirectory, "connection-status.json");
+            if (!File.Exists(statusPath))
+            {
+                _connectorStatus.Text = "Waiting for the Bridge connection report";
+                _connectorStatus.ForeColor = Color.DarkOrange;
+                _statusToolTip.SetToolTip(_connectorStatus, "Update the Bridge installer if this message remains.");
+                return;
+            }
+
+            using var document = JsonDocument.Parse(File.ReadAllText(statusPath));
+            var root = document.RootElement;
+            var connected = root.GetProperty("connected").GetBoolean();
+            var updatedAt = root.GetProperty("updatedAt").GetDateTimeOffset();
+            var message = root.GetProperty("message").GetString() ?? "No connection details were reported.";
+            if (DateTimeOffset.UtcNow - updatedAt > TimeSpan.FromSeconds(90))
+            {
+                _connectorStatus.Text = "No recent website connection";
+                _connectorStatus.ForeColor = Color.DarkRed;
+                _statusToolTip.SetToolTip(_connectorStatus, "The Bridge has not reported an authenticated connection recently. " + message);
+                return;
+            }
+
+            _connectorStatus.Text = connected ? "Online (authenticated)" : message;
+            _connectorStatus.ForeColor = connected ? Color.DarkGreen : Color.DarkRed;
+            _statusToolTip.SetToolTip(_connectorStatus, message);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            _connectorStatus.Text = "Connection status unavailable";
+            _connectorStatus.ForeColor = Color.DarkRed;
+            _statusToolTip.SetToolTip(_connectorStatus, ex.Message);
+        }
+    }
+
+    private async Task CheckCloudApiAsync()
+    {
+        var cloudUrl = _cloudUrl.Text.Trim();
+        if (CloudTransportOptions.Validate(cloudUrl, out var baseUri) is { } validationError)
+        {
+            _cloudStatus.Text = validationError;
+            _cloudStatus.ForeColor = Color.DarkRed;
+            return;
+        }
+
+        _cloudStatus.Text = "Checking API...";
+        _cloudStatus.ForeColor = SystemColors.ControlText;
+        try
+        {
+            var healthUri = new Uri(baseUri!, "health");
+            using var response = await CloudHealthClient.GetAsync(healthUri);
+            _cloudStatus.Text = response.IsSuccessStatusCode
+                ? "API reachable"
+                : $"API returned HTTP {(int)response.StatusCode}";
+            _cloudStatus.ForeColor = response.IsSuccessStatusCode ? Color.DarkGreen : Color.DarkRed;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or UriFormatException)
+        {
+            _cloudStatus.Text = $"Cannot reach API: {ex.Message}";
+            _cloudStatus.ForeColor = Color.DarkRed;
         }
     }
 
@@ -399,19 +539,29 @@ internal sealed class BridgeManagerForm : Form
             await client.ConnectAsync(host, port, timeout.Token);
             _tallyStatus.Text = $"Connected to {host}:{port}";
             _tallyStatus.ForeColor = Color.DarkGreen;
+            _statusToolTip.SetToolTip(_tallyStatus, $"Tally is accepting connections at {host}:{port}.");
         }
-        catch (Exception ex) when (ex is SocketException or OperationCanceledException or ArgumentException)
+        catch (SocketException ex)
+        {
+            _tallyStatus.Text = ex.SocketErrorCode == SocketError.ConnectionRefused
+                ? $"Tally refused {host}:{port}. Start TallyPrime and enable HTTP/XML in F1 > Settings > Connectivity."
+                : $"Cannot reach Tally at {host}:{port} — {ex.Message}";
+            _tallyStatus.ForeColor = Color.DarkRed;
+            _statusToolTip.SetToolTip(_tallyStatus, ex.Message);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ArgumentException)
         {
             _tallyStatus.Text = $"Not connected to {host}:{port} — {ex.Message}";
             _tallyStatus.ForeColor = Color.DarkRed;
+            _statusToolTip.SetToolTip(_tallyStatus, ex.Message);
         }
     }
 
     private void UpdateServiceButtons()
     {
-        var installed = QueryServiceState() != ServiceState.NotInstalled;
-        _startButton.Enabled = installed && !_checkingStatus;
-        _stopButton.Enabled = installed && !_checkingStatus;
+        var installed = _serviceState != ServiceState.NotInstalled;
+        _startButton.Enabled = installed && !_serviceOperationInProgress;
+        _stopButton.Enabled = installed && !_serviceOperationInProgress;
     }
 
     private void UpdateDotnetStatus()
@@ -616,9 +766,9 @@ internal sealed class BridgeManagerForm : Form
 
     private void SetBusy(bool busy)
     {
+        _serviceOperationInProgress = busy;
         _saveButton.Enabled = !busy;
-        _startButton.Enabled = !busy;
-        _stopButton.Enabled = !busy;
+        UpdateServiceButtons();
     }
 
     private static async Task SetDataDirectoryPermissionsAsync(JsonNode root)
@@ -684,10 +834,20 @@ internal sealed class BridgeManagerForm : Form
         process.WaitForExit();
         if (output.Contains("1060", StringComparison.OrdinalIgnoreCase))
             return ServiceState.NotInstalled;
-        if (output.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
-            return ServiceState.Running;
-        if (output.Contains("STOPPED", StringComparison.OrdinalIgnoreCase))
-            return ServiceState.Stopped;
+        var stateLine = output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+            .FirstOrDefault(line => line.TrimStart().StartsWith("STATE", StringComparison.OrdinalIgnoreCase));
+        var stateValue = stateLine?.Split(':', 2).LastOrDefault()?.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        if (int.TryParse(stateValue, out var stateCode))
+        {
+            return stateCode switch
+            {
+                1 => ServiceState.Stopped,
+                2 => ServiceState.StartPending,
+                3 => ServiceState.StopPending,
+                4 => ServiceState.Running,
+                _ => ServiceState.Pending
+            };
+        }
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"Could not query service state: {output.Trim()}");
         return ServiceState.Pending;
@@ -698,11 +858,32 @@ internal sealed class BridgeManagerForm : Form
         var until = DateTime.UtcNow.AddSeconds(30);
         while (DateTime.UtcNow < until)
         {
-            if (QueryServiceState() == expected)
+            var state = QueryServiceState();
+            if (state == expected)
                 return;
+            if (expected == ServiceState.Running && state == ServiceState.Stopped)
+            {
+                var details = await RunCommandAsync("sc.exe", "queryex", ServiceName);
+                throw new InvalidOperationException($"The Bridge service stopped before it could start. {details.Output.Trim()}");
+            }
+            if (state == ServiceState.NotInstalled)
+                throw new InvalidOperationException("The Bridge service is no longer installed.");
             await Task.Delay(500);
         }
         throw new InvalidOperationException($"The Bridge service did not reach the {expected.ToString().ToLowerInvariant()} state in time.");
+    }
+
+    private static async Task<ServiceState> WaitForServiceToSettleAsync()
+    {
+        var until = DateTime.UtcNow.AddSeconds(30);
+        while (DateTime.UtcNow < until)
+        {
+            var state = QueryServiceState();
+            if (state is not (ServiceState.StartPending or ServiceState.StopPending))
+                return state;
+            await Task.Delay(500);
+        }
+        throw new InvalidOperationException("The Bridge service remained in a starting or stopping state for too long.");
     }
 
     private static string ExistingConfigPath()
@@ -781,6 +962,8 @@ internal sealed class BridgeManagerForm : Form
         NotInstalled,
         Stopped,
         Running,
+        StartPending,
+        StopPending,
         Pending
     }
 }

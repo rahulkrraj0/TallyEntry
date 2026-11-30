@@ -78,6 +78,11 @@ public sealed class DeviceCredentialStore(string path, ICredentialProtector prot
     public void Save(DeviceCredentials c) => File.WriteAllBytes(path, protector.Protect(JsonSerializer.SerializeToUtf8Bytes(c)));
     public DeviceCredentials? Load() =>
         File.Exists(path) ? JsonSerializer.Deserialize<DeviceCredentials>(protector.Unprotect(File.ReadAllBytes(path))) : null;
+    public void Delete()
+    {
+        if (File.Exists(path))
+            File.Delete(path);
+    }
 }
 
 /// <summary>

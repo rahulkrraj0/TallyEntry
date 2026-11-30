@@ -19,6 +19,8 @@ import { useCreateLedger, useLedgerGroups, useLedgers } from "@/features/ledgers
 import { describeError } from "@/lib/api/errors";
 import { formatAmount } from "@/lib/utils/amount";
 import { TemplateDownloadMenu } from "@/features/documents/template-download-menu";
+import { ImportTemplateEditor } from "@/features/import-templates/import-template-editor";
+import { useImportTemplates } from "@/features/import-templates/api";
 
 import {
   useBankImport,
@@ -79,18 +81,37 @@ export function BankStatementsView() {
 function UploadCard({ companyId, onUploaded }: { companyId: string; onUploaded: (id: string) => void }) {
   const billing = useBilling();
   const banks = useSupportedBanks();
+  const templates = useImportTemplates(companyId, "bank_statement");
   const upload = useUploadStatement(companyId);
   const fileRef = useRef<HTMLInputElement>(null);
   const [bankKey, setBankKey] = useState("");
   const [password, setPassword] = useState("");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [templateId, setTemplateId] = useState("");
   const tabularFile = /\.(csv|xlsx)$/i.test(selectedFile?.name ?? "");
   const pdfFile = /\.pdf$/i.test(selectedFile?.name ?? "");
+  const selectedTemplate = templates.data?.find((template) => template.id === templateId);
+  const expectedFormat = tabularFile ? "spreadsheet" : pdfFile ? "pdf" : null;
+  const matchingTemplate = selectedTemplate?.file_format === expectedFormat ? selectedTemplate : undefined;
   const canUpload = hasActivePlan(billing.data?.status, billing.data?.expires_at);
 
   return (
     <section className="rounded-lg border bg-card p-4 shadow-card" aria-label="Upload a statement">
       <div className="flex flex-wrap items-end gap-3">
+        {templates.data?.length ? (
+          <label className="text-sm">
+            <span className="mb-1 block text-xs text-muted-foreground">Import format</span>
+            <select className={SELECT} value={templateId} onChange={(event) => setTemplateId(event.target.value)}>
+              <option value="">Automatic format detection</option>
+              {templates.data.map((template) => (
+                <option key={template.id} value={template.id}>
+                  {template.name} ({template.file_format === "pdf" ? "PDF" : "CSV / Excel"})
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        <ImportTemplateEditor companyId={companyId} kind="bank_statement" />
         <label className="text-sm">
           <span className="mb-1 block text-xs text-muted-foreground">Statement (PDF, image, CSV, or Excel)</span>
           <input
@@ -102,7 +123,7 @@ function UploadCard({ companyId, onUploaded }: { companyId: string; onUploaded: 
             onChange={(event) => setSelectedFile(event.target.files?.[0] ?? null)}
           />
         </label>
-        {!tabularFile && banks.isSuccess ? (
+        {!tabularFile && !matchingTemplate && banks.isSuccess ? (
           <label className="text-sm">
             <span className="mb-1 block text-xs text-muted-foreground">Bank</span>
             <select className={SELECT} value={bankKey} onChange={(e) => setBankKey(e.target.value)}>
@@ -122,16 +143,17 @@ function UploadCard({ companyId, onUploaded }: { companyId: string; onUploaded: 
           </label>
         ) : null}
         <Button
-          disabled={!canUpload || upload.isPending || !selectedFile || (!tabularFile && (banks.isPending || banks.isError))}
+          disabled={!canUpload || upload.isPending || !selectedFile || (templateId !== "" && !matchingTemplate) || (!tabularFile && !matchingTemplate && (banks.isPending || banks.isError))}
           onClick={() => {
             const file = selectedFile;
             if (!file) return;
             upload.mutate(
-              { file, bankKey: tabularFile ? undefined : bankKey || undefined, pdfPassword: pdfFile ? password || undefined : undefined },
+              { file, bankKey: tabularFile || matchingTemplate ? undefined : bankKey || undefined, pdfPassword: pdfFile ? password || undefined : undefined, templateId: matchingTemplate?.id },
               {
                 onSuccess: (imp) => {
                   setPassword("");
                   setSelectedFile(null);
+                  setTemplateId("");
                   if (fileRef.current) fileRef.current.value = "";
                   onUploaded(imp.id);
                 },
@@ -146,6 +168,7 @@ function UploadCard({ companyId, onUploaded }: { companyId: string; onUploaded: 
       <p className="mt-2 text-xs text-muted-foreground">
         CSV and Excel (.xlsx) files can include Date, Description/Narration, and Debit/Credit columns, Amount and Type columns, or
         voucher-export columns (Date, Voucher Type, Voucher No, Ledger, Debit, Credit). Voucher exports are grouped by Voucher No.
+        For a different layout, create a custom format and link its fields. PDF table formats can be mapped when the PDF has selectable text.
         The file is deleted from the server as soon as it has been read; only extracted draft rows are kept for review.
       </p>
       {billing.isError ? (

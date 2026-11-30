@@ -146,6 +146,53 @@ def test_csv_statement_import_works_without_the_optional_engine(server, api, ws_
     assert not list(Path(os.environ["TALLYENTRY_BANK_IMPORT_DIR"]).glob("*"))
 
 
+def test_custom_bank_template_maps_user_defined_columns(server, api, ws_url, org_id, monkeypatch):
+    _, token, company_id = setup_company(server, api, ws_url, org_id)
+    monkeypatch.setattr(engine, "is_available", lambda: False)
+    monkeypatch.setattr(engine, "process_statement", lambda *args, **kwargs: pytest.fail("Custom CSV must use the tabular parser"))
+    template = api.post(
+        f"/companies/{company_id}/import-templates",
+        json={
+            "name": "Unusual bank export",
+            "kind": "bank_statement",
+            "file_format": "spreadsheet",
+            "mapping": {
+                "date": "Posting Day",
+                "narration": "Transaction Info",
+                "debit": "Money Out",
+                "credit": "Money In",
+                "balance": "Available Funds",
+                "reference": "Trace Code",
+            },
+        },
+    )
+    assert template.status_code == 201, template.text
+    content = (
+        "Posting Day,Transaction Info,Money Out,Money In,Available Funds,Trace Code\n"
+        "2026-04-01,UPI PAYMENT,200.00,,800.00,TX-9\n"
+        "2026-04-02,CLIENT PAYMENT,,500.00,1300.00,TX-10\n"
+    ).encode()
+
+    response = upload(api, company_id, content=content, name="custom.csv", template_id=template.json()["id"])
+    assert response.status_code == 202, response.text
+    detail = wait_ready(api, company_id, response.json()["id"])
+    assert [row["debit"] for row in detail["transactions"]] == ["200.00", "0.00"]
+    assert [row["credit"] for row in detail["transactions"]] == ["0.00", "500.00"]
+    assert [row["cheque_reference"] for row in detail["transactions"]] == ["TX-9", "TX-10"]
+    base = f"/companies/{company_id}/bank-imports/{detail['id']}"
+    api.patch(base, json={"bank_ledger_name": "HDFC Bank"})
+    approve_all(api, company_id, detail)
+    posted, _ = run(post_and_collect(server, api, ws_url, token, company_id, detail["id"]))
+    assert posted.status_code == 202 and posted.json()["queued"] == 2, posted.text
+    done = api.get(base)
+    assert done.status_code == 200 and done.json()["counts"]["posted"] == 2
+    uses = db_exec(
+        "SELECT successful_uses FROM import_templates WHERE id=:id",
+        id=uid(template.json()["id"]),
+    )
+    assert uses[0][0] == 1
+
+
 def test_xlsx_statement_import_works_without_the_optional_engine(server, api, ws_url, org_id, monkeypatch):
     from io import BytesIO
     from openpyxl import Workbook

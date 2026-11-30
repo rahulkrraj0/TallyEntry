@@ -25,6 +25,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { describeError } from "@/lib/api/errors";
 import type { MutationResult } from "@/lib/api/schemas";
 import { TemplateDownloadMenu } from "./template-download-menu";
+import { ImportTemplateEditor } from "@/features/import-templates/import-template-editor";
+import { useImportTemplates } from "@/features/import-templates/api";
 
 import {
   useCreateExport,
@@ -373,6 +375,13 @@ function UploadForm({
           ) : voucherType ? (
             <TemplateDownloadMenu section="vouchers" voucherType={voucherType} />
           ) : null}
+          {kind === "excel" || kind === "invoice" || path === "/documents/pdf" ? (
+            <ImportTemplateEditor
+              companyId={companyId}
+              kind="invoice"
+              fileAccept={kind === "invoice" || path === "/documents/pdf" ? ".pdf" : ".csv,.xlsx"}
+            />
+          ) : null}
         </form>
         {upload.isError ? <p role="alert" className="mt-2 text-sm text-destructive">{describeError(upload.error)}</p> : null}
       </div>
@@ -648,6 +657,13 @@ function ImportPreviewPanel({
   const [targetCompanyId, setTargetCompanyId] = useState("");
   const [salesPartyLedger, setSalesPartyLedger] = useState("");
   const [pdfVoucherType, setPdfVoucherType] = useState("");
+  const [templateId, setTemplateId] = useState("");
+  const templates = useImportTemplates(companyId, "invoice");
+  const fileFormat = /\.pdf$/i.test(document.filename) ? "pdf" : "spreadsheet";
+  const matchingTemplates = useMemo(
+    () => templates.data?.filter((template) => template.file_format === fileFormat) ?? [],
+    [templates.data, fileFormat],
+  );
   const pdfImport = isPdfImport(document);
   const companies = useCompanies();
   const sourceCompanyTarget = companies.data?.find((company) => company.id === companyId);
@@ -659,6 +675,7 @@ function ImportPreviewPanel({
     sourceCompanyGstin: sourceCompanyGstin || undefined,
     salesPartyLedger: salesPartyLedger || undefined,
     voucherType: pdfImport ? pdfVoucherType || undefined : undefined,
+    templateId: templateId || undefined,
   });
   const post = usePostDocumentImport(companyId, document.id);
   const targetLedgers = useLedgers(targetCompanyId || companyId);
@@ -672,6 +689,12 @@ function ImportPreviewPanel({
   const selectedSource = sourceCompanies.find((source) => source.gstin === sourceCompanyGstin);
   const selectedTarget = compatibleCompanies.find((company) => company.id === (targetCompanyId || companyId));
   const missingMasters = data?.checked_against_tally ? collectMissingMasters(data.vouchers) : [];
+
+  useEffect(() => {
+    if (templateId && !matchingTemplates.some((template) => template.id === templateId)) {
+      setTemplateId("");
+    }
+  }, [templateId, matchingTemplates]);
 
   useEffect(() => {
     if (!sourceCompanies.length) return;
@@ -736,6 +759,26 @@ function ImportPreviewPanel({
               <span className="text-xs text-muted-foreground">
                 If the company GSTIN does not match either invoice party, choose Sales or Purchase explicitly.
               </span>
+            </label>
+          ) : null}
+          {matchingTemplates.length ? (
+            <label className="grid max-w-xl gap-1 text-sm">
+              Import format
+              <select
+                className="h-9 rounded-md border border-input bg-background px-3"
+                value={templateId}
+                onChange={(event) => {
+                  setTemplateId(event.target.value);
+                  setCheckTally(false);
+                }}
+              >
+                <option value="">Use automatic format detection</option>
+                {matchingTemplates.map((template) => (
+                  <option key={template.id} value={template.id}>
+                    {template.name} ({template.file_format === "pdf" ? "PDF text" : "CSV / Excel"})
+                  </option>
+                ))}
+              </select>
             </label>
           ) : null}
           {sourceCompanies.length ? (
@@ -940,6 +983,7 @@ function ImportPreviewPanel({
           source_company_gstin: sourceCompanyGstin || undefined,
           sales_party_ledger: salesPartyLedger || undefined,
           voucher_type: pdfImport && pdfVoucherType ? pdfVoucherType : undefined,
+          template_id: templateId || undefined,
         }, { onSuccess: () => setConfirmPost(false) })}
       />
       {ledgerToCreate ? (

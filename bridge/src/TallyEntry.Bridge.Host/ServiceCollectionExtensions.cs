@@ -22,6 +22,7 @@ public static class ServiceCollectionExtensions
 
         Directory.CreateDirectory(settings.DataDir);
         string P(string f) => Path.Combine(settings.DataDir, f);
+        services.AddSingleton(new BridgeConnectionStatusStore(P("connection-status.json")));
         var endpoints = settings.ApprovedEndpoints.Select(e => new TallyEndpoint(e.Host, e.Port)).ToList();
         var companies = settings.Companies.Select(c => new CompanyAssignment(c.CompanyGuid, c.CompanyName, new TallyEndpoint(c.Host, c.Port))).ToList();
 

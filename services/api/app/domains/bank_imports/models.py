@@ -28,6 +28,9 @@ class BankImport(Base):
     created_by: Mapped[str] = mapped_column(String(64))
     source_filename: Mapped[str] = mapped_column(String(255))
     source_sha256: Mapped[str] = mapped_column(String(64))
+    template_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("import_templates.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     detected_bank: Mapped[str | None] = mapped_column(String(32), nullable=True)
     bank_label: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # The Tally ledger of the bank account the statement belongs to. Chosen by the user before posting.

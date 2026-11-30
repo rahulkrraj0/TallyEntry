@@ -28,7 +28,7 @@ public sealed class BridgeSettings
     public int HeartbeatIntervalSeconds { get; set; } = 30;
     public int MaxBackoffSeconds { get; set; } = 120;
     public int TallyRequestTimeoutSeconds { get; set; } = 60;
-    public int TallyConnectTimeoutSeconds { get; set; } = 10;
+    public int TallyConnectTimeoutSeconds { get; set; } = 5;
     public int MaxTallyResponseMb { get; set; } = 8;
     /// <summary>Discover and allow every open company in approved Tally endpoints without a local GUID/name entry.</summary>
     public bool AutoDiscoverCompanies { get; set; } = true;

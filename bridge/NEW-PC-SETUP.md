@@ -24,7 +24,8 @@ From the project root on a build PC, run:
 & '.\for installer creater\build-installer.ps1'
 ```
 
-This builds `for installer creater\TallyEntryBridge-Installer-Source\out\TallyEntryBridge-Setup.exe`.
+This builds the Bridge setup executable. The website download is versioned as
+`apps\web\public\bridge\TallyEntryBridge-Setup-1.0.6.exe`.
 The generated installer installs the Visual C++ runtime, then opens the Bridge setup window. It requests
 administrator access, shows the default cloud URL and Tally host/port, and installs the Bridge under
 `C:\Program Files\TallyEntry\Bridge` as a delayed automatic Windows service when you select
@@ -47,21 +48,22 @@ In the setup app, configure:
   address if Tally runs on another PC.
 - **Website connector code**: enter the one-time code for the connector you registered in the
   TallyEntry web app. Selecting **Install / Save and Connect** saves the code and starts the Bridge;
-  it then pairs with the website over its outbound cloud connection. The code may be left blank to
+  it then pairs with the website over its outbound cloud connection. Entering a fresh code replaces
+  this PC's saved device credentials but preserves its job history. The code may be left blank to
   install first and pair later.
 
-The setup app checks whether the configured Tally host and port accept a connection and reports
-**Connected** or **Not connected**. This checks network reachability; Tally itself must also be running
-with its HTTP/XML interface enabled. Do not expose Tally's port to the public internet.
+The setup app separately reports **Cloud API**, the authenticated **Website connector**, and
+**Tally connection** status. If the Tally port is refused, start TallyPrime and enable its HTTP/XML
+server under **F1 > Settings > Connectivity**. This checks network reachability; Tally itself must
+also be running. Do not expose Tally's port to the public internet.
 
 ## 4. Install and pair
 
 1. In the TallyEntry web app, sign in as an administrator and register a new connector. Copy its
    one-time pairing code.
-2. Enter the code in the setup app and choose **Install / Save and Connect**. If the service was
-   installed without a pairing code, edit
-   `C:\Program Files\TallyEntry\Bridge\appsettings.json` and set `TallyEntryBridge.PairingCode`,
-   then choose **Start / Restart**.
+2. Enter the code in the setup app and choose **Install / Save and Connect**. The Bridge reports
+   whether its authenticated connection is actually online; API health alone does not mean the
+   connector is paired.
 3. Confirm the connector shows online in TallyEntry. After successful pairing, remove the consumed
    pairing code from `appsettings.json`; the Bridge keeps its paired device credentials in its
    protected data directory.
@@ -69,8 +71,9 @@ with its HTTP/XML interface enabled. Do not expose Tally's port to the public in
 The service's default data directory is
 `C:\ProgramData\TallyEntry\Bridge`. Back it up before replacing or uninstalling an existing Bridge
 if it contains jobs that have not been reconciled.
-The setup app's **Bridge service** status reports whether it is running; **Tally connection** checks
-the configured local Tally endpoint.
+The setup app's **Bridge service** status reports whether it is running; **Website connector** checks
+the service's recent authenticated cloud connection; **Tally connection** checks the configured
+Tally endpoint.
 
 ## 5. Updating or removing an older installation
 
@@ -93,10 +96,15 @@ again as described above; re-pair only if you removed the data directory or need
 
 ## Troubleshooting
 
+- **The service is stopped or service controls appear unavailable:** use **Start / Restart** in the
+  setup app. The controls remain available during status refresh; if the service exits during startup,
+  the app reports its stopped state instead of claiming it started.
 - **Service fails immediately:** confirm the installed `appsettings.json` is valid JSON and check
   Windows Event Viewer → Windows Logs → Application.
-- **Connector stays offline:** verify outbound HTTPS/WebSocket access to `api.zotaro.xyz`, confirm
-  the pairing code was copied before it expired, and inspect the service logs.
+- **Connector stays offline:** use the setup app's **Website connector** details. If credentials
+  were rejected, issue a fresh code on the website, enter it, and save again. If the cloud connection
+  times out, allow outbound HTTPS/WebSocket traffic to `api.zotaro.xyz` through the PC's firewall or
+  proxy.
 - **Tally is unreachable:** verify Tally is running, its HTTP/XML interface is enabled, and the
   configured host/port is reachable from this PC. Add only the required host/port to
   `ApprovedEndpoints`.

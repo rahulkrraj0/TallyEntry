@@ -41,6 +41,7 @@ from app.domains.bank_imports.schemas import (
     PostingState,
     TransactionOut,
 )
+from app.domains.import_templates import ImportTemplate, get_template, record_successful_use
 from app.domains.jobs.models import SyncJob
 from app.domains.jobs.service import _transition, create_command_job, dispatch_job
 from app.domains.masters.ledgers.service import ledger_service
@@ -143,13 +144,22 @@ async def start_import(
     upload: UploadFile,
     bank_key: str | None,
     pdf_password: str | None,
+    template_id: uuid.UUID | None = None,
 ) -> BankImport:
     original_ext = Path(upload.filename or "").suffix.lower()
     is_tabular = original_ext in TABULAR_EXTENSIONS
-    if not is_tabular and not engine.is_available():
+    template = None
+    if template_id is not None:
+        template = await get_template(session, ctx, template_id, "bank_statement")
+        allowed_format = "spreadsheet" if is_tabular else "pdf" if original_ext == ".pdf" else ""
+        if template.file_format != allowed_format:
+            raise BankImportError(422, "This custom import template does not match the selected file format.")
+        if not is_tabular and original_ext != ".pdf":
+            raise BankImportError(422, "Custom templates support PDF, CSV, and XLSX files.")
+    if not is_tabular and not engine.is_available() and template is None:
         raise BankImportError(503, "Bank statement import is not available: the extraction engine is not installed.")
     bank_key = bank_key.strip().upper() if bank_key and bank_key.strip() else None
-    if not is_tabular and bank_key and bank_key not in {b["key"].upper() for b in engine.supported_banks()}:
+    if template is None and not is_tabular and bank_key and bank_key not in {b["key"].upper() for b in engine.supported_banks()}:
         raise BankImportError(422, f"Unsupported bank '{bank_key}'.")
 
     path, sha, _size, original = await _save_upload(upload)
@@ -175,13 +185,14 @@ async def start_import(
         created_by=ctx.user.user_id,
         source_filename=original,
         source_sha256=sha,
+        template_id=template.id if template else None,
         status="PROCESSING",
         warnings=[],
     )
     session.add(imp)
     await session.commit()
     logger.info("bank import %s created for company %s (%s)", imp.id, company, path.suffix)
-    _spawn(_extract(imp.id, path, bank_key, pdf_password))
+    _spawn(_extract(imp.id, path, bank_key, pdf_password, template.mapping if template else None))
     return imp
 
 
@@ -215,13 +226,21 @@ def _dec(value: Any) -> Decimal:
         return Decimal("0.00")
 
 
-async def _extract(import_id: uuid.UUID, path: Path, bank_key: str | None, pdf_password: str | None) -> None:
+async def _extract(
+    import_id: uuid.UUID,
+    path: Path,
+    bank_key: str | None,
+    pdf_password: str | None,
+    column_mapping: dict[str, str] | None = None,
+) -> None:
     settings = get_settings()
     try:
         async with _slots():
             try:
                 if path.suffix.lower() in TABULAR_EXTENSIONS:
-                    result = await asyncio.to_thread(tabular.parse_statement, path)
+                    result = await asyncio.to_thread(tabular.parse_statement, path, column_mapping)
+                elif column_mapping is not None:
+                    result = await asyncio.to_thread(tabular.parse_pdf_statement, path, column_mapping)
                 else:
                     result = await asyncio.to_thread(engine.process_statement, str(path), bank_key, pdf_password)
             except Exception as exc:
@@ -371,6 +390,19 @@ async def _job_states(session: AsyncSession, job_ids: list[uuid.UUID]) -> dict[u
     return {j.id: j for j in rows}
 
 
+async def _record_successful_template_use(
+    session: AsyncSession,
+    imp: BankImport,
+    txns: list[BankImportTransaction],
+    jobs: dict[uuid.UUID, SyncJob],
+) -> bool:
+    if imp.template_id is None or not any(
+        txn.job_id in jobs and jobs[txn.job_id].status == "SUCCEEDED" for txn in txns
+    ):
+        return False
+    return await record_successful_use(session, imp.template_id, "bank_import", imp.id)
+
+
 def _posting(t: BankImportTransaction, jobs: dict[uuid.UUID, SyncJob]) -> PostingState:
     if t.job_id is None or t.job_id not in jobs:
         return PostingState()
@@ -419,10 +451,14 @@ async def list_imports(session: AsyncSession, ctx: CompanyContext) -> list[Impor
         )
     ).scalars().all()
     out = []
+    usage_recorded = False
     for imp in imps:
         txns = await _load_txns(session, imp.id)
         jobs = await _job_states(session, [t.job_id for t in txns if t.job_id])
+        usage_recorded = await _record_successful_template_use(session, imp, txns, jobs) or usage_recorded
         out.append(ImportSummary.model_validate(imp).model_copy(update={"counts": _counts(txns, jobs)}))
+    if usage_recorded:
+        await session.commit()
     return out
 
 
@@ -430,6 +466,8 @@ async def import_detail(session: AsyncSession, ctx: CompanyContext, import_id: u
     imp = await get_import(session, ctx, import_id)
     txns = await _load_txns(session, imp.id)
     jobs = await _job_states(session, [t.job_id for t in txns if t.job_id])
+    if await _record_successful_template_use(session, imp, txns, jobs):
+        await session.commit()
     rules = list(
         (
             await session.execute(

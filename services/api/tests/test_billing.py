@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone
 import uuid
 
+from tests.conftest import uid
+
 def test_signup_accepts_optional_referral_code(api):
     org_id = api.get("/auth/me").json()["organization"]["id"]
     referral_code = api.get("/billing").json()["referral_code"]
@@ -248,27 +250,36 @@ def test_platform_admin_requires_allowlisted_verified_account(api):
     assert response.status_code == 403
 
 
-def test_verified_allowlisted_platform_admin_does_not_require_mfa(api):
+def test_verified_allowlisted_platform_admin_does_not_require_mfa(api, db_exec_function):
     from app.core.config import get_settings
 
     settings = get_settings()
     previous_admin_emails = settings.platform_admin_emails
-    email = api.get("/auth/me").json()["user"]["email"]
+    initial_session = api.get("/auth/me").json()
+    email = initial_session["user"]["email"]
+    expires_at = datetime.now(timezone.utc) + timedelta(days=3)
+    db_exec_function(
+        "update organization_subscriptions set status = 'trial', expires_at = :expires where organization_id = :org",
+        expires=expires_at.replace(tzinfo=None),
+        org=uid(initial_session["organization"]["id"]),
+    )
     try:
         settings.platform_admin_emails = [email]
-
         session = api.get("/auth/me").json()
+
         assert session["user"]["email_verified"] is True
         assert session["user"]["mfa_enabled"] is False
         assert session["user"]["is_platform_admin"] is True
 
         overview = api.get("/billing/admin/overview")
         assert overview.status_code == 200, overview.text
+        organization = next(
+            org for org in overview.json()["organizations"] if org["organization_id"] == session["organization"]["id"]
+        )
+        assert organization["subscription_status"] == "trial"
+        assert organization["expires_at"] is not None
         account = next(user for user in overview.json()["users"] if user["email"] == email)
         assert "contact_phone" in account
-        organization = next(
-            org for org in overview.json()["organizations"] if org["owner_email"] == email
-        )
         assert organization["owner_name"] == account["full_name"]
         assert organization["owner_contact_phone"] == account["contact_phone"]
         assert any(org["id"] == organization["organization_id"] for org in account["organizations"])

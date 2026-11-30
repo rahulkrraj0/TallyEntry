@@ -10,6 +10,8 @@ from app.domains.connectors.router import router as connector_router
 from app.domains.documents.router import router as document_router
 from app.domains.gst.router import router as gst_router
 from app.domains.inventory.router import router as inventory_router
+from app.domains.import_templates import router as import_templates_router
+from app.domains.import_templates import admin_router as import_templates_admin_router
 from app.domains.jobs.router import router as job_router
 from app.domains.masters.router import router as masters_router
 from app.domains.organizations.router import router as org_router
@@ -31,4 +33,6 @@ router.include_router(inventory_router)
 router.include_router(report_router)
 router.include_router(gst_router)
 router.include_router(document_router)
+router.include_router(import_templates_router)
+router.include_router(import_templates_admin_router)
 router.include_router(job_router)

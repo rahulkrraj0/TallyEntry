@@ -3,11 +3,18 @@ import { z } from "zod";
 
 import { apiRequest } from "@/lib/api/client";
 import { NO_MUTATION_RETRY } from "@/lib/api/retry";
-import { adminAuditPageSchema, adminOverviewSchema, billingSchema, messageSchema } from "@/lib/api/schemas";
+import {
+  adminAuditPageSchema,
+  adminOverviewSchema,
+  billingSchema,
+  importTemplateReviewSchema,
+  messageSchema,
+} from "@/lib/api/schemas";
 
 const keys = {
   billing: ["billing"] as const,
   admin: ["platform-admin", "overview"] as const,
+  importTemplateReviews: ["platform-admin", "import-template-reviews"] as const,
 };
 
 export function useBilling() {
@@ -58,6 +65,28 @@ export function useAdminAudit(enabled: boolean, page: number) {
     enabled,
     queryFn: ({ signal }) =>
       apiRequest(`/billing/admin/audit?limit=25&offset=${offset}`, adminAuditPageSchema, { signal }),
+  });
+}
+
+export function useAdminImportTemplateReviews(enabled: boolean) {
+  return useQuery({
+    queryKey: keys.importTemplateReviews,
+    enabled,
+    queryFn: ({ signal }) =>
+      apiRequest("/admin/import-templates/reviews", z.array(importTemplateReviewSchema), { signal }),
+  });
+}
+
+export function useReviewImportTemplate() {
+  const qc = useQueryClient();
+  return useMutation({
+    retry: NO_MUTATION_RETRY,
+    mutationFn: (input: { id: string; status: "approved" | "rejected"; note: string }) =>
+      apiRequest(`/admin/import-templates/reviews/${input.id}`, importTemplateReviewSchema, {
+        method: "PATCH",
+        body: { status: input.status, note: input.note || undefined },
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.importTemplateReviews }),
   });
 }
 

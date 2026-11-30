@@ -67,6 +67,7 @@ class ImportSummary(BaseModel):
     id: uuid.UUID
     company_id: uuid.UUID
     source_filename: str
+    template_id: uuid.UUID | None = None
     detected_bank: str | None = None
     bank_label: str | None = None
     bank_ledger_name: str | None = None

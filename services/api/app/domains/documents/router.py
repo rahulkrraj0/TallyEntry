@@ -73,14 +73,15 @@ async def preview_import(
     target_company_id: uuid.UUID | None = None,
     source_company_gstin: str | None = Query(None, max_length=32),
     sales_party_ledger: str | None = Query(None, max_length=255),
+    template_id: uuid.UUID | None = Query(None),
     ctx: CompanyContext = Depends(get_company_access),
 ):
     if check_tally:
         return await connector_read(service.preview_import(
-            ctx, document_id, voucher_type, True, target_company_id, source_company_gstin, sales_party_ledger
+            ctx, document_id, voucher_type, True, target_company_id, source_company_gstin, sales_party_ledger, template_id
         ))
     return await service.preview_import(
-        ctx, document_id, voucher_type, False, target_company_id, source_company_gstin, sales_party_ledger
+        ctx, document_id, voucher_type, False, target_company_id, source_company_gstin, sales_party_ledger, template_id
     )
 
 

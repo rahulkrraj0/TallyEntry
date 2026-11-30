@@ -69,11 +69,12 @@ function useImportMutation<V, R>(companyId: string, run: (v: V) => Promise<R>, i
 }
 
 export function useUploadStatement(companyId: string) {
-  return useImportMutation(companyId, (v: { file: File; bankKey?: string; pdfPassword?: string }) => {
+  return useImportMutation(companyId, (v: { file: File; bankKey?: string; pdfPassword?: string; templateId?: string }) => {
     const form = new FormData();
     form.append("file", v.file);
     if (v.bankKey) form.append("bank_key", v.bankKey);
     if (v.pdfPassword) form.append("pdf_password", v.pdfPassword); // sent once over HTTPS; the server never stores it
+    if (v.templateId) form.append("template_id", v.templateId);
     return apiRequest(base(companyId), importSummarySchema, { method: "POST", body: form });
   });
 }

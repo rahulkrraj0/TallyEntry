@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -602,12 +603,79 @@ BridgeWorker MkWorker(Env e, FakeCloud cloud, FakeClock clock, BridgeSettings st
 BridgeSettings GoodSettings() => new() { ApprovedEndpoints = [new() { Host = "127.0.0.1", Port = 9000 }], Companies = [new() { CompanyGuid = "g1", CompanyName = "Demo Co", Host = "127.0.0.1", Port = 9000 }] };
 await T("Settings: a minimal valid configuration has no problems", async () => { Eq(GoodSettings().Validate().Count, 0, "problems"); await Task.CompletedTask; });
 await T("Settings: every problem is reported in one pass (no endpoints, URL as host, bad port, unapproved company endpoint, duplicates)", async () => { var bad = new BridgeSettings { PollIntervalSeconds = 0, ApprovedEndpoints = [new() { Host = "http://10.0.0.5", Port = 9000 }, new() { Host = "10.0.0.6", Port = 0 }, new() { Host = "10.0.0.7", Port = 9000 }, new() { Host = "10.0.0.7", Port = 9000 }], Companies = [new() { CompanyGuid = "g1", CompanyName = "A", Host = "10.9.9.9", Port = 9000 }, new() { CompanyGuid = "g1", CompanyName = "B", Host = "10.0.0.7", Port = 9000 }] }; var errs = bad.Validate(); Is(errs.Any(x => x.Contains("PollIntervalSeconds")), "poll"); Is(errs.Any(x => x.Contains("plain host name")), "host url"); Is(errs.Any(x => x.Contains("out of range")), "port"); Is(errs.Any(x => x.Contains("listed twice")), "dup endpoint"); Is(errs.Any(x => x.Contains("not in ApprovedEndpoints")), "unapproved"); Is(errs.Any(x => x.Contains("assigned twice")), "dup guid"); Is(new BridgeSettings().Validate().Any(x => x.Contains("at least one Tally")), "empty endpoints"); await Task.CompletedTask; });
-await T("Worker: not paired and no code -> no heartbeat, no polling, backs off; code added later (live) -> pairs and works", async () => { using var e = new Env(); var cloud = new FakeCloud(); var clock = new FakeClock(); string? code = null; var w = MkWorker(e, cloud, clock, GoodSettings(), () => code, "w1"); var d1 = await w.TickAsync(ct); Eq(cloud.Beats.Count, 0, "no heartbeat"); Eq(d1, TimeSpan.FromSeconds(10), "backoff"); cloud.Codes.Add("ONE-TIME"); cloud.Jobs.Enqueue(new("wj1", "w-1", JobOperation.CreateVoucher, Env.Co.Guid, null, Env.Sales("WEB-0200"))); code = "ONE-TIME"; var d2 = await w.TickAsync(ct); Eq(d2, TimeSpan.FromSeconds(5), "normal poll interval"); Eq(cloud.Beats.Count, 1, "heartbeat"); Is(cloud.Events.Any(x => x.JobId == "wj1" && x.Event == "job.completed"), "job done"); Eq(e.Mock.VoucherCount("Demo Co"), 1, "one voucher"); Eq(w.ConsecutiveFailures, 0, "failures reset"); });
+await T("Worker: not paired and no code -> no heartbeat, no polling, retries promptly; code added later (live) -> pairs and works", async () => { using var e = new Env(); var cloud = new FakeCloud(); var clock = new FakeClock(); string? code = null; var w = MkWorker(e, cloud, clock, GoodSettings(), () => code, "w1"); var d1 = await w.TickAsync(ct); Eq(cloud.Beats.Count, 0, "no heartbeat"); Eq(d1, TimeSpan.FromSeconds(5), "first retry"); cloud.Codes.Add("ONE-TIME"); cloud.Jobs.Enqueue(new("wj1", "w-1", JobOperation.CreateVoucher, Env.Co.Guid, null, Env.Sales("WEB-0200"))); code = "ONE-TIME"; var d2 = await w.TickAsync(ct); Eq(d2, TimeSpan.FromSeconds(5), "normal poll interval"); Eq(cloud.Beats.Count, 1, "heartbeat"); Is(cloud.Events.Any(x => x.JobId == "wj1" && x.Event == "job.completed"), "job done"); Eq(e.Mock.VoucherCount("Demo Co"), 1, "one voucher"); Eq(w.ConsecutiveFailures, 0, "failures reset"); });
+await T("Worker: rejected device token is cleared and a fresh pairing code can recover the connector", async () =>
+{
+    using var e = new Env();
+    var cloud = new FakeCloud { RejectNextHeartbeat = true };
+    var clock = new FakeClock();
+    string? code = "OLD-CODE";
+    var credentialsPath = P("reauth.cred");
+    var agent = new ConnectorAgent(
+        new ConnectorConfig("Office PC", [e.Ep], []),
+        cloud,
+        new DeviceCredentialStore(credentialsPath, new AesGcmProtector(P("reauth.key"))),
+        e.Factory,
+        e.Proc,
+        e.Store);
+    cloud.Codes.Add("OLD-CODE");
+    var worker = new BridgeWorker(
+        agent,
+        e.Proc,
+        GoodSettings(),
+        () => code,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeWorker>.Instance,
+        clock,
+        () => 0.5);
+
+    await worker.TickAsync(ct);
+    Is(!File.Exists(credentialsPath), "rejected device credentials were retained");
+
+    code = "NEW-CODE";
+    cloud.Codes.Add("NEW-CODE");
+    await worker.TickAsync(ct);
+    Is(File.Exists(credentialsPath), "fresh device credentials were not saved");
+    Eq(cloud.Beats.Count, 1, "reconnected heartbeat");
+});
+await T("Worker authenticates to the cloud immediately after pairing, before checking local Tally", async () =>
+{
+    using var e = new Env();
+    var cloud = new FakeCloud();
+    cloud.Codes.Add("FAST-PAIR");
+    var worker = MkWorker(e, cloud, new FakeClock(), GoodSettings(), () => "FAST-PAIR", "fast-pair");
+
+    Is(await worker.InitializeAsync(ct), "pair succeeded");
+    Eq(cloud.ConnectCalls, 1, "authenticated connection opened immediately");
+    Eq(cloud.Beats.Count, 0, "Tally check has not delayed first authentication");
+    Eq(e.Mock.TotalRequests, 0, "no local Tally request before authentication");
+});
+await T("Worker clears rejected saved credentials during initial authentication and accepts a fresh code", async () =>
+{
+    using var e = new Env();
+    var cloud = new FakeCloud { RejectNextConnection = true };
+    var credentialPath = P("initial-auth-rejection.cred");
+    var credentials = new DeviceCredentialStore(credentialPath, new AesGcmProtector(P("initial-auth-rejection.key")));
+    credentials.Save(new DeviceCredentials("connector", "rejected-token"));
+    cloud.Codes.Add("FRESH-AUTH-CODE");
+    string? code = "FRESH-AUTH-CODE";
+    var agent = new ConnectorAgent(new ConnectorConfig("PC", [e.Ep], []), cloud, credentials, e.Factory, e.Proc, e.Store);
+    var worker = new BridgeWorker(agent, e.Proc, GoodSettings(), () => code,
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeWorker>.Instance);
+
+    Is(!await worker.TryPairAsync(ct), "the revoked token was accepted");
+    Is(!File.Exists(credentialPath), "the rejected token was retained");
+    Is(await worker.TryPairAsync(ct), "fresh pairing code was rejected");
+    Is(File.Exists(credentialPath), "credentials from the fresh pairing code were not saved");
+    Eq(cloud.ConnectCalls, 2, "one rejected and one successful connection");
+});
 await T("Worker: heartbeat is sent on its own cadence, not every tick", async () => { using var e = new Env(); var cloud = new FakeCloud(); var clock = new FakeClock(); cloud.Codes.Add("C"); var w = MkWorker(e, cloud, clock, GoodSettings(), () => "C", "w2"); await w.TickAsync(ct); await w.TickAsync(ct); Eq(cloud.Beats.Count, 1, "second tick within 30s"); clock.Advance(TimeSpan.FromSeconds(31)); await w.TickAsync(ct); Eq(cloud.Beats.Count, 2, "after interval"); });
-await T("Worker: cloud outage backs off 10,20,40,80,cap 120s, never throws, and resets on recovery (jobs not lost)", async () => { using var e = new Env(); var cloud = new FakeCloud(); var clock = new FakeClock(); cloud.Codes.Add("C"); var w = MkWorker(e, cloud, clock, GoodSettings(), () => "C", "w3"); await w.TickAsync(ct); cloud.FailPoll = true; var d = new List<double>(); for (var i = 0; i < 6; i++) d.Add((await w.TickAsync(ct)).TotalSeconds); Eq(string.Join(",", d), "10,20,40,80,120,120", "backoff sequence"); Eq(w.ConsecutiveFailures, 6, "failures"); cloud.FailPoll = false; cloud.Jobs.Enqueue(new("wj3", "w-3", JobOperation.CreateVoucher, Env.Co.Guid, null, Env.Sales("WEB-0201"))); Eq((await w.TickAsync(ct)).TotalSeconds, 5.0, "recovered interval"); Is(cloud.Events.Any(x => x.JobId == "wj3" && x.Event == "job.completed"), "job done after recovery"); Eq(w.ConsecutiveFailures, 0, "reset"); });
-await T("Worker: jitter stays within +/-20% and under the cap", async () => { using var e = new Env(); var cloud = new FakeCloud { FailPoll = true }; var clock = new FakeClock(); cloud.Codes.Add("C"); foreach (var j in new[] { 0.0, 1.0 }) { var creds = new DeviceCredentialStore(P("wj" + j + ".cred"), new AesGcmProtector(P("wj" + j + ".key"))); var proc = new JobProcessor(e.Store, e.Factory, e.Policy, clock); var ag = new ConnectorAgent(new ConnectorConfig("PC", [e.Ep], []), cloud, creds, e.Factory, proc, e.Store); var w = new BridgeWorker(ag, proc, GoodSettings(), () => "C", Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeWorker>.Instance, clock, () => j); cloud.Codes.Add("C"); await w.TickAsync(ct); var s = (await w.TickAsync(ct)).TotalSeconds; Is(s >= 0.8 * 20 - 0.01 && s <= 1.2 * 20 + 0.01, "20s +/-20%: " + s); } });
+await T("Worker: cloud outage retries promptly, backs off exponentially, never throws, and resets on recovery", async () => { using var e = new Env(); var cloud = new FakeCloud(); var clock = new FakeClock(); cloud.Codes.Add("C"); var w = MkWorker(e, cloud, clock, GoodSettings(), () => "C", "w3"); await w.TickAsync(ct); cloud.FailPoll = true; var d = new List<double>(); for (var i = 0; i < 7; i++) d.Add((await w.TickAsync(ct)).TotalSeconds); Eq(string.Join(",", d), "5,10,20,40,80,120,120", "backoff sequence"); Eq(w.ConsecutiveFailures, 7, "failures"); cloud.FailPoll = false; cloud.Jobs.Enqueue(new("wj3", "w-3", JobOperation.CreateVoucher, Env.Co.Guid, null, Env.Sales("WEB-0201"))); Eq((await w.TickAsync(ct)).TotalSeconds, 5.0, "recovered interval"); Is(cloud.Events.Any(x => x.JobId == "wj3" && x.Event == "job.completed"), "job done after recovery"); Eq(w.ConsecutiveFailures, 0, "reset"); });
+await T("Worker: retry jitter stays within +/-20% and under the cap", async () => { using var e = new Env(); var cloud = new FakeCloud { FailPoll = true }; var clock = new FakeClock(); cloud.Codes.Add("C"); foreach (var j in new[] { 0.0, 1.0 }) { var creds = new DeviceCredentialStore(P("wj" + j + ".cred"), new AesGcmProtector(P("wj" + j + ".key"))); var proc = new JobProcessor(e.Store, e.Factory, e.Policy, clock); var ag = new ConnectorAgent(new ConnectorConfig("PC", [e.Ep], []), cloud, creds, e.Factory, proc, e.Store); var w = new BridgeWorker(ag, proc, GoodSettings(), () => "C", Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeWorker>.Instance, clock, () => j); cloud.Codes.Add("C"); await w.TickAsync(ct); var s = (await w.TickAsync(ct)).TotalSeconds; Is(s >= 0.8 * 10 - 0.01 && s <= 1.2 * 10 + 0.01, "10s +/-20%: " + s); } });
 await T("Worker startup: a job caught mid-send by a crash is recovered as Uncertain, then reconciled once the settle delay passes", async () => { using var e = new Env(); var cloud = new FakeCloud(); var clock = new FakeClock(); cloud.Codes.Add("C"); e.Mock.QueueFault(Fault.DropAfterProcessing); var boot = new JobProcessor(e.Store, e.Factory, e.Policy, clock); var j = e.VJob("crash1", "WEB-0210"); await boot.ProcessAsync(j, ct); var stored = e.Store.GetByKey("crash1")!; stored.State = JobState.Processing; e.Store.Save(stored); var w = MkWorker(e, cloud, clock, GoodSettings(), () => "C", "w4"); await w.InitializeAsync(ct); Eq(e.Store.GetByKey("crash1")!.State, JobState.Uncertain, "recovered"); clock.Advance(TimeSpan.FromSeconds(31)); await w.TickAsync(ct); Eq(e.Store.GetByKey("crash1")!.State, JobState.Succeeded, "reconciled"); Is(cloud.Events.Any(x => x.JobId == "job-crash1" && x.Event == "job.completed" && x.Reconciled), "reported"); Eq(e.Mock.ImportRequests, 1, "never resent"); });
-await T("DI wiring: AddTallyEntryBridge builds a working worker from configuration; state files land in DataDir", async () => { using var e = new Env(); var cloud = new FakeCloud(); cloud.Codes.Add("WIRE-CODE"); var dir = P("wired-data"); var cfg = new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["TallyEntryBridge:DataDir"] = dir, ["TallyEntryBridge:DeviceName"] = "Office PC 01", ["TallyEntryBridge:PairingCode"] = "WIRE-CODE", ["TallyEntryBridge:ApprovedEndpoints:0:Host"] = "127.0.0.1", ["TallyEntryBridge:ApprovedEndpoints:0:Port"] = e.Mock.Port.ToString(), ["TallyEntryBridge:Companies:0:CompanyGuid"] = Env.Co.Guid, ["TallyEntryBridge:Companies:0:CompanyName"] = Env.Co.Name, ["TallyEntryBridge:Companies:0:Host"] = "127.0.0.1", ["TallyEntryBridge:Companies:0:Port"] = e.Mock.Port.ToString() }).Build(); var sc = new Microsoft.Extensions.DependencyInjection.ServiceCollection(); sc.AddLogging(); sc.AddSingleton<ICloudTransport>(cloud); sc.AddTallyEntryBridge(cfg); using var sp = sc.BuildServiceProvider(); var w = sp.GetRequiredService<BridgeWorker>(); Is(await w.InitializeAsync(ct), "paired"); cloud.Jobs.Enqueue(new("dj1", "d-1", JobOperation.CreateVoucher, Env.Co.Guid, null, Env.Sales("WEB-0220"))); await w.TickAsync(ct); Is(cloud.Events.Any(x => x.JobId == "dj1" && x.Event == "job.completed"), "job processed"); Eq(cloud.Beats[0].ConnectorId, "conn-001", "heartbeat"); Is(File.Exists(Path.Combine(dir, "jobs.json")) && File.Exists(Path.Combine(dir, "device.cred")) &&
+await T("DI wiring: AddTallyEntryBridge builds a working worker from configuration; state files land in DataDir", async () => { using var e = new Env(); var cloud = new FakeCloud(); cloud.Codes.Add("WIRE-CODE"); var dir = P("wired-data"); var cfg = new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["TallyEntryBridge:DataDir"] = dir, ["TallyEntryBridge:DeviceName"] = "Office PC 01", ["TallyEntryBridge:PairingCode"] = "WIRE-CODE", ["TallyEntryBridge:ApprovedEndpoints:0:Host"] = "127.0.0.1", ["TallyEntryBridge:ApprovedEndpoints:0:Port"] = e.Mock.Port.ToString(), ["TallyEntryBridge:Companies:0:CompanyGuid"] = Env.Co.Guid, ["TallyEntryBridge:Companies:0:CompanyName"] = Env.Co.Name, ["TallyEntryBridge:Companies:0:Host"] = "127.0.0.1", ["TallyEntryBridge:Companies:0:Port"] = e.Mock.Port.ToString() }).Build(); var sc = new Microsoft.Extensions.DependencyInjection.ServiceCollection(); sc.AddLogging(); sc.AddSingleton<ICloudTransport>(cloud); sc.AddTallyEntryBridge(cfg); using var sp = sc.BuildServiceProvider(); var w = sp.GetRequiredService<BridgeWorker>(); Is(await w.InitializeAsync(ct), "paired"); cloud.Jobs.Enqueue(new("dj1", "d-1", JobOperation.CreateVoucher, Env.Co.Guid, null, Env.Sales("WEB-0220"))); await w.TickAsync(ct); Is(cloud.Events.Any(x => x.JobId == "dj1" && x.Event == "job.completed"), "job processed"); Eq(cloud.Beats[0].ConnectorId, "conn-001", "heartbeat"); Is(File.Exists(Path.Combine(dir, "connection-status.json")), "connection status file");
+    var connectionStatus = new BridgeConnectionStatusStore(Path.Combine(dir, "connection-status.json")).Read();
+    Is(connectionStatus is { Connected: true }, "authenticated online status");
+    Is(File.Exists(Path.Combine(dir, "jobs.json")) && File.Exists(Path.Combine(dir, "device.cred")) &&
    (OperatingSystem.IsWindows() ? !File.Exists(Path.Combine(dir, "device.key")) : File.Exists(Path.Combine(dir, "device.key"))), "state files"); Is(!File.ReadAllText(Path.Combine(dir, "device.cred")).Contains("SECRET-DEVICE-TOKEN"), "credentials encrypted at rest"); });
 await T("DI wiring: invalid configuration fails at startup with every problem listed", async () => { var cfg = new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["TallyEntryBridge:DataDir"] = P("bad-data"), ["TallyEntryBridge:ApprovedEndpoints:0:Host"] = "http://evil", ["TallyEntryBridge:ApprovedEndpoints:0:Port"] = "9000" }).Build(); InvalidOperationException? ex = null; try { new ServiceCollection().AddTallyEntryBridge(cfg); } catch (InvalidOperationException x) { ex = x; } Is(ex != null, "should throw"); Is(ex!.Message.Contains("plain host name") && ex.Message.Contains("at least one") == false, "lists host problem"); await Task.CompletedTask; });
 await T("Real run: hosted worker starts, pairs, processes a job on its own, and stops cleanly", async () => { using var e = new Env(); var cloud = new FakeCloud(); cloud.Codes.Add("RUN"); var st = GoodSettings(); st.PollIntervalSeconds = 1; var w = MkWorker(e, cloud, new FakeClock(), st, () => "RUN", "w5"); using var realTime = new CancellationTokenSource(TimeSpan.FromSeconds(20)); var real = new BridgeWorker(new ConnectorAgent(new ConnectorConfig("PC", [e.Ep], [new(Env.Co.Guid, Env.Co.Name, e.Ep)]), cloud, new DeviceCredentialStore(P("w6.cred"), new AesGcmProtector(P("w6.key"))), e.Factory, new JobProcessor(e.Store, e.Factory, e.Policy), e.Store), new JobProcessor(e.Store, e.Factory, e.Policy), st, () => "RUN", Microsoft.Extensions.Logging.Abstractions.NullLogger<BridgeWorker>.Instance); await real.StartAsync(realTime.Token); cloud.Jobs.Enqueue(new("rj1", "r-1", JobOperation.CreateVoucher, Env.Co.Guid, null, Env.Sales("WEB-0230"))); var deadline = DateTime.UtcNow.AddSeconds(15); while (!cloud.Events.Any(x => x.JobId == "rj1" && x.Event == "job.completed") && DateTime.UtcNow < deadline) await Task.Delay(100); Is(cloud.Events.Any(x => x.JobId == "rj1" && x.Event == "job.completed"), "job completed by the loop"); await real.StopAsync(CancellationToken.None); Eq(e.Mock.VoucherCount("Demo Co"), 1, "voucher once"); });
@@ -721,6 +789,42 @@ await T("Pairing over HTTPS: 200 -> credentials; 401 -> PAIRING_CODE_INVALID; 42
     using var bad = PairTransport(_ => new(System.Net.HttpStatusCode.Unauthorized), e); await Throws<BridgeException>(() => bad.ExchangePairingCodeAsync("x", "d", "n", ct), "PAIRING_CODE_INVALID");
     using var rl = PairTransport(_ => new(System.Net.HttpStatusCode.TooManyRequests), e); await Throws<BridgeException>(() => rl.ExchangePairingCodeAsync("x", "d", "n", ct), "PAIRING_RATE_LIMITED");
     using var srv = PairTransport(_ => new(System.Net.HttpStatusCode.BadGateway), e); await Throws<HttpRequestException>(() => srv.ExchangePairingCodeAsync("x", "d", "n", ct)); });
+
+await T("Cloud transport reconnects after its receive loop closes", async () =>
+{
+    using var e = new Env();
+    var port = H.FreePort();
+    using var listener = new HttpListener();
+    listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+    listener.Start();
+    var accepted = 0;
+    var server = Task.Run(async () =>
+    {
+        while (Interlocked.Increment(ref accepted) <= 2)
+        {
+            var context = await listener.GetContextAsync();
+            var socket = (await context.AcceptWebSocketAsync(null)).WebSocket;
+            var buffer = new byte[4096];
+            await socket.ReceiveAsync(buffer, CancellationToken.None);
+            await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "rotate", CancellationToken.None);
+            socket.Dispose();
+        }
+    });
+    var creds = new DeviceCredentialStore(P("cloud-reconnect.cred"), new AesGcmProtector(P("cloud-reconnect.key")));
+    creds.Save(new DeviceCredentials("connector", "device-token"));
+    using var transport = new WebSocketCloudTransport(
+        new CloudTransportOptions { BaseUrl = new Uri($"http://127.0.0.1:{port}/"), ConnectTimeoutSeconds = 3 },
+        creds,
+        new BridgeQueries(new ConnectorConfig("PC", [e.Ep], []), e.Factory, e.Policy),
+        "PC",
+        "1");
+
+    await transport.PollJobsAsync(ct);
+    await transport.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    await transport.PollJobsAsync(ct);
+    await server.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Eq(Volatile.Read(ref accepted), 3, "two successive cloud connections were accepted");
+});
 
 
 // ---------------- generic reads: masters + vouchers ----------------

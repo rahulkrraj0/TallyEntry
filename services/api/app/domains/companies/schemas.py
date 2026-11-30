@@ -112,3 +112,7 @@ class CompanyUpdate(BaseModel):
         if self.gstin and "gst_state" in self.model_fields_set and not self.gst_state:
             raise ValueError("Company state is required when a GSTIN is set")
         return self
+
+
+class CompanyConnectorUpdate(BaseModel):
+    connector_id: uuid.UUID

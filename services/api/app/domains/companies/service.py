@@ -16,6 +16,17 @@ class DiscoveryResponseError(Exception):
     """The connector's discovery response did not have the expected shape."""
 
 
+async def get_only_active_connector(session: AsyncSession, organization_id: uuid.UUID) -> Connector | None:
+    connectors = (
+        await session.execute(
+            select(Connector)
+            .where(Connector.organization_id == organization_id, Connector.revoked_at.is_(None))
+            .limit(2)
+        )
+    ).scalars().all()
+    return connectors[0] if len(connectors) == 1 else None
+
+
 async def discover_companies(session: AsyncSession, connector: Connector) -> list[TallyCompany]:
     """Ask the connector for its Tally companies and upsert them by Tally GUID."""
     response = await execute_connector_command(
@@ -67,6 +78,16 @@ async def list_companies(session: AsyncSession, organization_id: uuid.UUID) -> l
         select(TallyCompany).where(TallyCompany.organization_id == organization_id).order_by(TallyCompany.name)
     )
     companies = list(result.scalars())
+    sole_connector = await get_only_active_connector(session, organization_id)
+    if sole_connector is not None:
+        reassigned = False
+        for company in companies:
+            if company.connector_id != sole_connector.id:
+                company.connector_id = sole_connector.id
+                reassigned = True
+        if reassigned:
+            await session.commit()
+
     connector_ids = {company.connector_id for company in companies}
     if not connector_ids:
         return []

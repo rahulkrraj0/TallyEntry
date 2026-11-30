@@ -54,10 +54,17 @@ sealed class Env : IDisposable
 
 sealed class FakeCloud : ICloudTransport
 {
-    public bool FailReports, FailPoll; public HashSet<string> Codes = new(); public List<JobEvent> Events = new(); public List<HeartbeatPayload> Beats = new(); public Queue<JobEnvelope> Jobs = new();
+    public bool FailReports, FailPoll, RejectNextHeartbeat, RejectNextConnection; public int ConnectCalls; public HashSet<string> Codes = new(); public List<JobEvent> Events = new(); public List<HeartbeatPayload> Beats = new(); public Queue<JobEnvelope> Jobs = new();
+    public Task ConnectAsync(CancellationToken ct)
+    {
+        ConnectCalls++;
+        if (RejectNextConnection) { RejectNextConnection = false; throw new BridgeException("DEVICE_TOKEN_REJECTED", "Saved credentials rejected."); }
+        return Task.CompletedTask;
+    }
     public Task<PairingResult> ExchangePairingCodeAsync(string code, string deviceId, string deviceName, CancellationToken ct)
     { if (!Codes.Remove(code)) throw new BridgeException("PAIRING_CODE_INVALID", "Invalid or used pairing code."); return Task.FromResult(new PairingResult("conn-001", "SECRET-DEVICE-TOKEN-xyz789")); }
-    public Task SendHeartbeatAsync(HeartbeatPayload p, CancellationToken ct) { Beats.Add(p); return Task.CompletedTask; }
+    public Task SendHeartbeatAsync(HeartbeatPayload p, CancellationToken ct)
+    { if (RejectNextHeartbeat) { RejectNextHeartbeat = false; throw new BridgeException("DEVICE_TOKEN_REJECTED", "Saved credentials rejected."); } Beats.Add(p); return Task.CompletedTask; }
     public Task<IReadOnlyList<JobEnvelope>> PollJobsAsync(CancellationToken ct) { if (FailPoll) throw new IOException("cloud unreachable"); var l = Jobs.ToList(); Jobs.Clear(); return Task.FromResult<IReadOnlyList<JobEnvelope>>(l); }
     public Task ReportAsync(JobEvent e, CancellationToken ct) { if (FailReports) throw new IOException("cloud unreachable"); Events.Add(e); return Task.CompletedTask; }
 }

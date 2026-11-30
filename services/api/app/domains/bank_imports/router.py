@@ -44,10 +44,11 @@ async def upload_statement(
     file: UploadFile = File(...),
     bank_key: str | None = Form(default=None),
     pdf_password: str | None = Form(default=None),
+    template_id: uuid.UUID | None = Form(default=None),
     ctx: CompanyContext = Depends(get_company_upload_access),
 ):
     """Upload a statement. Extraction runs in the background; poll the import until status is READY or FAILED."""
-    imp = await service.start_import(ctx.session, ctx, file, bank_key, pdf_password)
+    imp = await service.start_import(ctx.session, ctx, file, bank_key, pdf_password, template_id)
     return ImportSummary.model_validate(imp)
 
 

@@ -152,3 +152,22 @@ browser cookie authentication will not work reliably.
 The Tally Connector page's **Download Bridge** button serves `/bridge/TallyEntryBridge-Setup.exe`.
 Publish the built installer at `apps/web/public/bridge/TallyEntryBridge-Setup.exe` (or configure the
 web host to serve that same URL) before deploying, so the button downloads the installer.
+
+### Custom import formats
+
+On the Bank statements and invoice/Excel import screens, choose **Create custom format** to upload
+a sample CSV, XLSX, or text-based PDF and link its columns or visible text labels to TallyEntry
+fields. The sample is inspected in memory and is not retained. Saved mappings are private to the
+selected company. Choose a matching saved format when importing later files with the same layout.
+
+PDF templates match literal labels followed by values (for example, `Invoice No: INV-104`); PDF
+table templates map the detected table headers. Scanned PDFs without selectable text need OCR and
+cannot use these templates. Custom invoice PDF templates currently map one debit and one credit
+ledger line. All mapped imports remain drafts, must pass the existing balance and voucher checks,
+and still require review before posting to Tally.
+
+Each custom format is counted once per source import after at least one voucher is confirmed
+successful in Tally. After its 11th successful import, the format appears in the platform-admin
+review queue at `GET /api/v1/admin/import-templates/reviews`. Verified platform administrators
+can record an approval or rejection with `PATCH /api/v1/admin/import-templates/reviews/{template_id}`;
+this flags the format for review but does not automatically change supported import behavior.

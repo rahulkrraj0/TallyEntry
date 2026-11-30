@@ -17,6 +17,7 @@ from app.core.database import SessionLocal
 from app.domains.documents import exports, parsers, storage
 from app.domains.documents import schemas as s
 from app.domains.documents.models import Document
+from app.domains.import_templates import ImportTemplate, get_template, record_successful_use
 from app.domains.documents.storage import DocumentError
 from app.domains.companies.models import TallyCompany
 from app.domains.jobs.models import SyncJob
@@ -180,7 +181,18 @@ def _parse(
     voucher_type: str | None,
     sales_party_ledger: str | None = None,
     target_company_gstin: str | None = None,
+    template: ImportTemplate | None = None,
 ) -> parsers.Parsed:
+    if template is not None:
+        extension = Path(doc.filename).suffix.casefold()
+        if template.file_format == "pdf" and extension == ".pdf":
+            return parsers.parse_invoice_pdf_template(file_path(doc).read_bytes(), template.mapping, doc.sha256[:8])
+        if template.file_format == "spreadsheet" and extension in {".csv", ".xlsx"}:
+            return parsers.parse_sheet(
+                file_path(doc).read_bytes(), doc.filename, voucher_type, doc.sha256[:8],
+                sales_party_ledger, column_mapping=template.mapping,
+            )
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "This custom import template does not match the selected file format.")
     if _is_pdf_import(doc):
         return parsers.parse_invoice_pdf(
             file_path(doc).read_bytes(), doc.sha256[:8], target_company_gstin, voucher_type,
@@ -310,6 +322,24 @@ async def _refresh_posting_states(ctx: CompanyContext, state: dict[str, Any]) ->
     return changed
 
 
+async def _record_completed_template_use(ctx: CompanyContext, doc_id: uuid.UUID, state: dict[str, Any]) -> bool:
+    recorded = False
+    template_ids = {
+        posting.get("template_id")
+        for posting in state.values()
+        if isinstance(posting, dict) and posting.get("status") == "SUCCEEDED" and posting.get("template_id")
+    }
+    for raw_template_id in template_ids:
+        try:
+            template_id = uuid.UUID(raw_template_id)
+        except (ValueError, TypeError):
+            continue
+        recorded = await record_successful_use(
+            ctx.session, template_id, "document_import", doc_id
+        ) or recorded
+    return recorded
+
+
 async def _target_context(ctx: CompanyContext, target_company_id: uuid.UUID | None) -> CompanyContext:
     if target_company_id is None or target_company_id == ctx.company.id:
         return ctx
@@ -329,10 +359,12 @@ async def preview_import(
     target_company_id: uuid.UUID | None = None,
     source_company_gstin: str | None = None,
     sales_party_ledger: str | None = None,
+    template_id: uuid.UUID | None = None,
 ) -> s.ImportPreview:
     doc = await get_document(ctx, doc_id)
+    template = await get_template(ctx.session, ctx, template_id, "invoice") if template_id else None
     target_ctx = await _target_context(ctx, target_company_id) if (_is_pdf_import(doc) or check_tally) else ctx
-    parsed = _parse(doc, voucher_type, sales_party_ledger, target_ctx.company.gstin)
+    parsed = _parse(doc, voucher_type, sales_party_ledger, target_ctx.company.gstin, template)
     sources = _source_companies(parsed.vouchers)
     vouchers_to_show = _for_source(parsed.vouchers, source_company_gstin)
     if check_tally:
@@ -341,10 +373,13 @@ async def preview_import(
         for d in vouchers_to_show:
             _check_against_tally(d, ledgers, types, stock_items)
     state = {k: v for k, v in (doc.import_state or {}).items() if k != LOCK_KEY}
-    if await _refresh_posting_states(ctx, state):
+    states_changed = await _refresh_posting_states(ctx, state)
+    if states_changed:
         persisted = dict(doc.import_state or {})
         persisted.update(state)
         doc.import_state = persisted
+    usage_recorded = await _record_completed_template_use(ctx, doc.id, state)
+    if states_changed or usage_recorded:
         await ctx.session.commit()
     vouchers = [_voucher_out(d, state.get(str(d.index))) for d in vouchers_to_show]
     return s.ImportPreview(
@@ -366,8 +401,9 @@ def _locked(state: dict) -> bool:
 
 async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPostRequest) -> s.ImportPostResult:
     doc = await get_document(ctx, doc_id)
+    template = await get_template(ctx.session, ctx, body.template_id, "invoice") if body.template_id else None
     target_ctx = await _target_context(ctx, body.target_company_id)
-    parsed = _parse(doc, body.voucher_type, body.sales_party_ledger, target_ctx.company.gstin)
+    parsed = _parse(doc, body.voucher_type, body.sales_party_ledger, target_ctx.company.gstin, template)
     sources = _source_companies(parsed.vouchers)
     if sources and not body.source_company_gstin:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose which business section to import.")
@@ -450,6 +486,8 @@ async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPost
                 }
                 job = await run_command_job(ctx.session, user=ctx.user, connector_id=target_ctx.connector_id, company_id=target_ctx.company.id, action=ACTION_VOUCHER_CREATE, payload=payload)
                 result = {"status": job.status, "job_id": str(job.id), "error": job.error}
+            if template is not None:
+                result["template_id"] = str(template.id)
             state[str(d.index)] = result
             attempted.append((d, result))
             doc.import_state = dict(state)         # new dict object so the JSON column change is detected
@@ -457,6 +495,9 @@ async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPost
     finally:
         state.pop(LOCK_KEY, None)
         doc.import_state = dict(state)
+        await ctx.session.commit()
+
+    if await _record_completed_template_use(ctx, doc.id, state):
         await ctx.session.commit()
 
     count = lambda st: sum(1 for _, r in attempted if r["status"] == st)  # noqa: E731

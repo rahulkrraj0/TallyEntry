@@ -1,1 +1,1 @@
-apps/web/public/bridge/TallyEntryBridge-Setup.exe filter=lfs diff=lfs merge=lfs -text
+apps/web/public/bridge/*.exe filter=lfs diff=lfs merge=lfs -text
