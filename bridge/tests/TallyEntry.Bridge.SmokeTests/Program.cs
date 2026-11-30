@@ -319,6 +319,17 @@ await T("Voucher detail parser detects bill allocations on ledger entries", asyn
         "bill allocation details were not requested");
     Is(request.Descendants("FETCH").Any(fetch => fetch.Value.Contains("ALLINVENTORYENTRIES.BATCHALLOCATIONS.BATCHNAME") &&
         fetch.Value.Contains("ALLINVENTORYENTRIES.BATCHALLOCATIONS.AMOUNT")), "batch allocation details were not requested");
+    var summaryRequest = XDocument.Parse(TallyXmlBuilder.VoucherDetails("Demo Co", new(null, null)));
+    var summaryFetch = summaryRequest.Descendants("FETCH").Single().Value;
+    Is(summaryFetch.Contains("AMOUNT") && !summaryFetch.Contains("LEDGERENTRIES") &&
+        !summaryFetch.Contains("BILLALLOCATIONS") && !summaryFetch.Contains("INVENTORYENTRIES"),
+        "voucher summaries requested detailed lines");
+    var filterRequest = XDocument.Parse(TallyXmlBuilder.VoucherDetails("Demo Co",
+        new(null, null, Ledger: "ABC Traders", IncludeFilterLines: true)));
+    var filterFetch = filterRequest.Descendants("FETCH").Single().Value;
+    Is(filterFetch.Contains("LEDGERENTRIES.LEDGERNAME") && filterFetch.Contains("INVENTORYENTRIES.STOCKITEMNAME") &&
+        !filterFetch.Contains("BILLALLOCATIONS") && !filterFetch.Contains("BATCHALLOCATIONS"),
+        "summary filters requested unnecessary detail fields");
     var statementRequest = XDocument.Parse(TallyXmlBuilder.VoucherDetails("Demo Co",
         new(null, null, Ledger: "ABC Traders", IncludeEntries: true, LedgerStatement: true)));
     var statementFetch = statementRequest.Descendants("FETCH").Single().Value;
@@ -890,9 +901,15 @@ await T("Vouchers: filter by type / ledger / stock item / guid / period, ordered
     var all = await q.ListVouchersAsync(Env.Co.Guid, new(null, null), 100, 0, ct);
     Eq(string.Join(",", all.Vouchers.Select(v => v.Number)), "S-1,S-2,S-3,R-1", "ordered by date"); Is(all.Vouchers.All(v => v.Entries.Count == 0 && v.Inventory.Count == 0), "lines dropped when not requested");
     Is(all.Vouchers.All(v => v.Amount == 100m), "but the voucher amount survives (a daybook of zeros would be useless)");
+    var summaryFetch = XDocument.Parse(e.Mock.LastExportBody!).Descendants("FETCH").Single().Value;
+    Is(!summaryFetch.Contains("LEDGERENTRIES") && !summaryFetch.Contains("INVENTORYENTRIES") &&
+        !summaryFetch.Contains("BILLALLOCATIONS"), "summary list asked Tally for detail rows");
     Eq((await q.ListVouchersAsync(Env.Co.Guid, new(null, null, ["sales"]), 100, 0, ct)).Total, 3, "type filter is case-insensitive");
     Eq((await q.ListVouchersAsync(Env.Co.Guid, new(null, null, ["Sales", "Receipt"]), 100, 0, ct)).Total, 4, "several types");
-    Eq((await q.ListVouchersAsync(Env.Co.Guid, new(null, null, Ledger: "cash"), 100, 0, ct)).Vouchers.Single().Number, "R-1", "ledger filter works without asking for lines");
+    Eq((await q.ListVouchersAsync(Env.Co.Guid, new(null, null, Ledger: "cash"), 100, 0, ct)).Vouchers.Single().Number, "R-1", "ledger filter works without returning lines");
+    var ledgerFilterFetch = XDocument.Parse(e.Mock.LastExportBody!).Descendants("FETCH").Single().Value;
+    Is(ledgerFilterFetch.Contains("LEDGERENTRIES.LEDGERNAME") && !ledgerFilterFetch.Contains("BILLALLOCATIONS"),
+        "ledger filter should request only compact filter fields");
     Eq((await q.ListVouchersAsync(Env.Co.Guid, new(null, null, StockItem: "Gadget"), 100, 0, ct)).Vouchers.Single().Number, "S-3", "stock item filter");
     Eq((await q.ListVouchersAsync(Env.Co.Guid, new(null, null, Guid: g1), 100, 0, ct)).Vouchers.Single().Number, "S-1", "guid filter (mock ignores it: matched client-side)");
     Is(e.Mock.LastExportBody!.Contains("TEGuidMatch"), "guid filter is also offered to Tally");
@@ -915,6 +932,18 @@ await T("Ledger statement pages reuse one filtered Tally export", async () => {
     Eq(second.Total, 3, "total retained across pages");
     Eq(second.Vouchers.Single().Number, "S-3", "second page contents");
     Eq(e.Mock.TotalRequests - beforeSecond, 1, "only company check on cached page");
+});
+await T("Voucher summaries fall back to lines when Tally omits the summary amount", async () => {
+    using var e = new Env(); var q = Rq(e);
+    e.Mock.SeedVoucherWithLines("Demo Co", "Sales", "S-1", "20261105",
+        new("ABC Traders", "", false, false, [("ABC Traders", -100m), ("Sales Account", 100m)]));
+    e.Mock.ReadResponseOverride = id => id == "TEVoucherDetails"
+        ? "<ENVELOPE><BODY><DATA><COLLECTION><VOUCHER><GUID>fallback-guid</GUID><MASTERID>1</MASTERID><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERNUMBER>S-1</VOUCHERNUMBER><DATE>20261105</DATE><ALLLEDGERENTRIES.LIST><LEDGERNAME>ABC Traders</LEDGERNAME><AMOUNT>-100.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER></COLLECTION></DATA></BODY></ENVELOPE>"
+        : null;
+    var before = e.Mock.TotalRequests;
+    var page = await q.ListVouchersAsync(Env.Co.Guid, new(null, null), 100, 0, ct);
+    Eq(page.Vouchers.Single().Amount, 100m, "summary amount fallback");
+    Eq(e.Mock.TotalRequests - before, 3, "company verification plus summary and detail queries");
 });
 await T("Vouchers: a voucher posted through the job path is readable back with its lines (write/read round trip)", async () => {
     using var e = new Env(); var q = Rq(e); Eq((await e.Proc.ProcessAsync(e.VJob("rt1", "WEB-RT-1"), ct)).State, JobState.Succeeded, "posted");

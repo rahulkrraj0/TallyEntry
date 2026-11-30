@@ -239,7 +239,7 @@ public sealed class MockTallyServer : IDisposable
             VoucherExtras.TryGetValue(v.Guid, out var x); x ??= new();
             sb.Append($"<VOUCHER><GUID>{v.Guid}</GUID><MASTERID>{v.MasterId}</MASTERID><REMOTEID>{Esc(v.RemoteId)}</REMOTEID><VOUCHERTYPENAME>{Esc(v.Type)}</VOUCHERTYPENAME><VOUCHERNUMBER>{Esc(v.Number)}</VOUCHERNUMBER>" +
                       $"<DATE>{v.Date}</DATE><REFERENCE>{Esc(v.Reference)}</REFERENCE><PARTYLEDGERNAME>{Esc(x.Party)}</PARTYLEDGERNAME><NARRATION>{Esc(x.Narration)}</NARRATION>" +
-                      $"<ISCANCELLED>{(v.Cancelled ? "Yes" : "No")}</ISCANCELLED><ISOPTIONAL>{(x.Optional ? "Yes" : "No")}</ISOPTIONAL>");
+                      $"<ISCANCELLED>{(v.Cancelled ? "Yes" : "No")}</ISCANCELLED><ISOPTIONAL>{(x.Optional ? "Yes" : "No")}</ISOPTIONAL><AMOUNT>{v.Total.ToString("0.00", CultureInfo.InvariantCulture)}</AMOUNT>");
             if (wantsLines)
             {
                 var le = x.LegacyNames ? "LEDGERENTRIES.LIST" : "ALLLEDGERENTRIES.LIST";

@@ -136,7 +136,7 @@ export function ConnectorsView() {
         actions={
           <>
             <Button asChild variant="outline">
-              <a href="/bridge/TallyEntryBridge-Setup-1.0.6.exe" download>
+              <a href="/bridge/TallyEntryBridge-Setup-1.0.7.exe" download>
                 <Download /> Download Bridge
               </a>
             </Button>

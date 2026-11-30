@@ -25,7 +25,7 @@ From the project root on a build PC, run:
 ```
 
 This builds the Bridge setup executable. The website download is versioned as
-`apps\web\public\bridge\TallyEntryBridge-Setup-1.0.6.exe`.
+`apps\web\public\bridge\TallyEntryBridge-Setup-1.0.7.exe`.
 The generated installer installs the Visual C++ runtime, then opens the Bridge setup window. It requests
 administrator access, shows the default cloud URL and Tally host/port, and installs the Bridge under
 `C:\Program Files\TallyEntry\Bridge` as a delayed automatic Windows service when you select

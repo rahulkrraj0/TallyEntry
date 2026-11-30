@@ -30,7 +30,8 @@ public sealed record VoucherDetail(string Guid, string MasterId, string VoucherT
 }
 /// <summary>Read filter for voucher lists. Dates bound the Tally period; everything else is matched by the Bridge on the returned rows.</summary>
 public sealed record VoucherListQuery(DateOnly? From, DateOnly? To, IReadOnlyList<string>? Types = null, string? Ledger = null,
-                                      string? StockItem = null, string? Guid = null, bool IncludeEntries = false, bool LedgerStatement = false);
+                                      string? StockItem = null, string? Guid = null, bool IncludeEntries = false, bool LedgerStatement = false,
+                                      bool IncludeFilterLines = false);
 public sealed record VoucherPage(IReadOnlyList<VoucherDetail> Vouchers, int Total, int Limit, int Offset);
 
 /// <summary>One readable Tally master type: the Tally collection TYPE, the response element and the fields we FETCH (lower-cased on the wire).</summary>

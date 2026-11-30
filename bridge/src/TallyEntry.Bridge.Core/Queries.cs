@@ -184,9 +184,15 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
         }
         else
         {
-            // The lines are always read: amounts and ledger filters depend on them. Ledger statement
-            // pages reuse this filtered snapshot instead of exporting the full collection per page.
-            var rows = await adapter.ListVoucherDetailsAsync(ep, name, q with { IncludeEntries = true }, ct);
+            // Summary lists avoid exporting allocations and inventory batches. Only fetch compact
+            // ledger/stock names when the caller needs to filter by one of those fields.
+            var includeFilterLines = !q.IncludeEntries && (q.Ledger != null || q.StockItem != null);
+            var rows = await adapter.ListVoucherDetailsAsync(
+                ep, name, q with { IncludeFilterLines = includeFilterLines }, ct);
+            if (!q.IncludeEntries && !includeFilterLines && rows.Any(v => v.Total is null))
+            {
+                rows = await adapter.ListVoucherDetailsAsync(ep, name, q with { IncludeEntries = true }, ct);
+            }
 
             bool Eq(string a, string? b) => string.Equals(a.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
             IEnumerable<VoucherDetail> f = rows;
