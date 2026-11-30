@@ -10,6 +10,19 @@ export function isLocked(t: Pick<Transaction, "posting">): boolean {
   return (LIVE_STATES as readonly string[]).includes(t.posting.status);
 }
 
+export function shouldAutoAssignSuggestion(
+  transaction: Pick<Transaction, "review_status" | "posting">,
+  currentLedger: string,
+  suggestedLedger: string | null,
+): boolean {
+  return Boolean(
+    suggestedLedger &&
+    transaction.review_status !== "SKIPPED" &&
+    currentLedger.trim().toLocaleLowerCase() === "suspense" &&
+    !isLocked(transaction),
+  );
+}
+
 /** Keep polling while extraction runs or vouchers are on their way to Tally. */
 export function isBusy(d: Pick<ImportDetail, "status" | "transactions">): boolean {
   return d.status === "PROCESSING" || d.transactions.some((t) => (IN_FLIGHT as readonly string[]).includes(t.posting.status));

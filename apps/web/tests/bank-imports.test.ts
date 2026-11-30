@@ -12,12 +12,13 @@ import {
   postableCount,
   postingLabel,
   problemsFrom,
+  shouldAutoAssignSuggestion,
   statementProblems,
   suggestLedgerFromNarration,
 } from "../features/bank-imports/logic.ts";
-import { importDetailSchema } from "../features/bank-imports/schemas.ts";
+import { importDetailSchema, type Transaction } from "../features/bank-imports/schemas.ts";
 
-const row = (over: Record<string, unknown> = {}) => ({
+const row = (over: Partial<Transaction> = {}): Transaction => ({
   id: "t1", seq: 1, date: "2026-04-01", narration: "UPI", debit: "200.00", credit: "0.00", running_balance: "800.00",
   ledger_name: "Suspense", review_status: "PENDING", confidence_status: "needs_review", extraction_notes: [], issues: [],
   posting: { status: "NOT_POSTED" }, ...over,
@@ -78,6 +79,20 @@ describe("bank import logic", () => {
   it("locks posted, in-flight and uncertain rows but frees failed and unposted ones", () => {
     for (const s of ["QUEUED", "SENT", "ACCEPTED", "UNCERTAIN", "SUCCEEDED"]) assert.equal(isLocked({ posting: { status: s } }), true, s);
     for (const s of ["NOT_POSTED", "FAILED"]) assert.equal(isLocked({ posting: { status: s } }), false, s);
+  });
+
+  it("auto-assigns suggestions for pending or approved Suspense rows, but never skipped or locked rows", () => {
+    const pending = row();
+    const approved = row({ review_status: "APPROVED" });
+    const skipped = row({ review_status: "SKIPPED" });
+    const locked = row({ posting: { status: "SUCCEEDED" } });
+
+    assert.equal(shouldAutoAssignSuggestion(pending, "Suspense", "Krishna"), true);
+    assert.equal(shouldAutoAssignSuggestion(approved, "Suspense", "Krishna"), true);
+    assert.equal(shouldAutoAssignSuggestion(skipped, "Suspense", "Krishna"), false);
+    assert.equal(shouldAutoAssignSuggestion(locked, "Suspense", "Krishna"), false);
+    assert.equal(shouldAutoAssignSuggestion(pending, "Office Rent", "Krishna"), false);
+    assert.equal(shouldAutoAssignSuggestion(pending, "Suspense", null), false);
   });
 
   it("polls while extracting or while any voucher is in flight, and stops once everything is settled", () => {

@@ -387,6 +387,14 @@ def test_suggests_ledger_from_similar_previously_approved_narration(server, api,
 def test_keyword_rule_assigns_matching_rows_and_applies_to_future_uploads(server, api, ws_url, org_id):
     _, _, cid = setup_company(server, api, ws_url, org_id)
     first = ready_import(api, cid)
+    previous_import = ready_import(api, cid, content=pdf("keyword-rule-existing"))
+    previous_row = previous_import["transactions"][0]
+    approved = api.patch(
+        f"/companies/{cid}/bank-imports/{previous_import['id']}/transactions/{previous_row['id']}",
+        json={"review_status": "APPROVED"},
+    )
+    assert approved.status_code == 200, approved.text
+
     response = api.post(
         f"/companies/{cid}/bank-imports/{first['id']}/ledger-rules",
         json={"keyword": "ABC TRADERS", "ledger_name": "Office Rent"},
@@ -397,6 +405,12 @@ def test_keyword_rule_assigns_matching_rows_and_applies_to_future_uploads(server
     assert assigned[0]["matched_rule_keyword"] == "ABC TRADERS"
     assert assigned[0]["review_status"] == "PENDING"
     assert assigned[1]["ledger_name"] == assigned[2]["ledger_name"] == "Suspense"
+
+    updated_previous = api.get(f"/companies/{cid}/bank-imports/{previous_import['id']}")
+    assert updated_previous.status_code == 200, updated_previous.text
+    updated_row = updated_previous.json()["transactions"][0]
+    assert updated_row["ledger_name"] == "Office Rent"
+    assert updated_row["review_status"] == "PENDING"
 
     rules = api.get(f"/companies/{cid}/bank-imports/ledger-rules")
     assert rules.status_code == 200

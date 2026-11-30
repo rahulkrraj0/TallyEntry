@@ -631,19 +631,36 @@ async def save_ledger_rule(
         rule.keyword = normalized_keyword
         rule.ledger_name = target_ledger
 
-    txns = await _load_txns(session, imp.id)
-    jobs = await _job_states(session, [t.job_id for t in txns if t.job_id])
     rules = await list_ledger_rules(session, ctx)
-    for txn in txns:
-        if txn.review_status != "PENDING" or txn.ledger_name.strip().casefold() != "suspense" or _locked(txn, jobs):
-            continue
-        matched_ledger, _, conflict = _matched_rule(txn.narration, rules)
-        if (
-            matched_ledger
-            and not conflict
-            and matched_ledger.strip().casefold() != (imp.bank_ledger_name or "").strip().casefold()
-        ):
-            txn.ledger_name = matched_ledger
+    imports = list(
+        (
+            await session.execute(
+                select(BankImport).where(
+                    BankImport.organization_id == ctx.company.organization_id,
+                    BankImport.company_id == ctx.company.id,
+                )
+            )
+        ).scalars()
+    )
+    for bank_import in imports:
+        txns = await _load_txns(session, bank_import.id)
+        jobs = await _job_states(session, [txn.job_id for txn in txns if txn.job_id])
+        for txn in txns:
+            if (
+                txn.review_status not in {"PENDING", "APPROVED"}
+                or txn.ledger_name.strip().casefold() != "suspense"
+                or _locked(txn, jobs)
+            ):
+                continue
+            matched_ledger, _, conflict = _matched_rule(txn.narration, rules)
+            if (
+                matched_ledger
+                and not conflict
+                and matched_ledger.strip().casefold() != (bank_import.bank_ledger_name or "").strip().casefold()
+            ):
+                txn.ledger_name = matched_ledger
+                if txn.review_status == "APPROVED":
+                    txn.review_status = "PENDING"
     await session.commit()
     return await import_detail(session, ctx, import_id)
 

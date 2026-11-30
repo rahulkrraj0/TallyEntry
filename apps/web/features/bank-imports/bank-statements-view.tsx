@@ -37,7 +37,7 @@ import {
   useUpdateTransaction,
   useUploadStatement,
 } from "./api";
-import { approvableIds, fallbackCounterLedger, groupTransactions, isBankLedgerSaved, isLocked, postableCount, postingLabel, problemsFrom, statementProblems, suggestLedgerFromNarration } from "./logic";
+import { approvableIds, fallbackCounterLedger, groupTransactions, isBankLedgerSaved, isLocked, postableCount, postingLabel, problemsFrom, shouldAutoAssignSuggestion, statementProblems, suggestLedgerFromNarration } from "./logic";
 import type { ImportSummary, Transaction } from "./schemas";
 
 const SELECT = "h-9 rounded-md border border-input bg-surface px-3 text-sm";
@@ -693,17 +693,16 @@ function Row({ t, ledgers, ledgerGroups, ledgerGroupsLoading, bankLedger, create
   }, [t.ledger_name]);
 
   useEffect(() => {
+    const autoSuggestion = t.rule_conflict ? null : suggestedLedger;
     if (
       autoAssigned.current ||
-      locked ||
-      t.review_status !== "PENDING" ||
-      ledger.trim().toLocaleLowerCase() !== "suspense" ||
-      !suggestedLedger
+      !autoSuggestion ||
+      !shouldAutoAssignSuggestion({ review_status: t.review_status, posting: t.posting }, ledger, autoSuggestion)
     ) return;
     autoAssigned.current = true;
-    setLedger(suggestedLedger);
-    onPatch({ ledger_name: suggestedLedger });
-  }, [ledger, locked, onPatch, suggestedLedger, t.review_status]);
+    setLedger(autoSuggestion);
+    onPatch({ ledger_name: autoSuggestion });
+  }, [ledger, onPatch, suggestedLedger, t.posting.status, t.review_status, t.rule_conflict]);
 
   useEffect(() => {
     if (
