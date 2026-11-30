@@ -123,7 +123,7 @@ def test_statement_upload_requires_an_active_subscription(server, api, ws_url, o
     assert api.get(f"/companies/{company_id}/bank-imports").json() == []
 
 
-def test_statement_upload_is_blocked_during_trial(server, api, ws_url, org_id, stub_engine):
+def test_statement_upload_is_allowed_during_trial(server, api, ws_url, org_id, stub_engine):
     _, _, company_id = setup_company(server, api, ws_url, org_id)
     db_exec(
         "UPDATE organization_subscriptions SET status='trial', expires_at=:expires_at WHERE organization_id=:org_id",
@@ -133,9 +133,8 @@ def test_statement_upload_is_blocked_during_trial(server, api, ws_url, org_id, s
 
     response = upload(api, company_id)
 
-    assert response.status_code == 402
-    assert "active subscription" in response.json()["detail"].lower()
-    assert api.get(f"/companies/{company_id}/bank-imports").json() == []
+    assert response.status_code == 202
+    assert wait_ready(api, company_id, response.json()["id"])["status"] == "READY"
 
 
 def test_csv_statement_import_works_without_the_optional_engine(server, api, ws_url, org_id, monkeypatch):

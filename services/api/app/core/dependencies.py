@@ -102,29 +102,6 @@ async def _check_active_subscription(
     return expiry > datetime.now(timezone.utc)
 
 
-async def _check_upload_subscription(
-    session: AsyncSession, organization_id: uuid.UUID,
-) -> bool:
-    """Uploads require a paid active plan; trial and pending plans remain read-only."""
-    subscription = (
-        await session.execute(
-            select(OrganizationSubscription).where(
-                OrganizationSubscription.organization_id == organization_id
-            )
-        )
-    ).scalar_one_or_none()
-    if subscription is None:
-        return False
-    if subscription.status == "legacy":
-        return True
-    if subscription.status != "active" or subscription.expires_at is None:
-        return False
-    expiry = subscription.expires_at
-    if expiry.tzinfo is None:
-        expiry = expiry.replace(tzinfo=timezone.utc)
-    return expiry > datetime.now(timezone.utc)
-
-
 async def get_company_access(
     company_id: uuid.UUID,
     user: CurrentUser = Depends(get_current_user),
@@ -153,7 +130,7 @@ async def get_company_access(
         company.connector_id = connector.id
         await session.commit()
 
-    has_upload_subscription = await _check_upload_subscription(session, company.organization_id)
+    has_upload_subscription = await _check_active_subscription(session, company.organization_id)
 
     return CompanyContext(
         user=user,
@@ -167,7 +144,7 @@ async def get_company_access(
 async def get_company_upload_access(
     ctx: CompanyContext = Depends(get_company_access),
 ) -> CompanyContext:
-    """Reject uploads during trials and whenever there is no currently paid active subscription."""
+    """Reject uploads unless the organization has an unexpired trial or active subscription."""
     if not ctx.has_upload_subscription:
         raise HTTPException(
             status.HTTP_402_PAYMENT_REQUIRED,

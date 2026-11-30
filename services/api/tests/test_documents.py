@@ -78,7 +78,7 @@ def test_upload_list_filter_download_delete(server, api, ws_url, org_id, private
     assert len(list(private_storage.iterdir())) == 1                                                  # the file is gone too
 
 
-def test_trial_subscription_cannot_upload_documents(server, api, ws_url, org_id, private_storage):
+def test_trial_subscription_can_upload_documents(server, api, ws_url, org_id):
     db_exec(
         "UPDATE organization_subscriptions SET status='trial', expires_at=:expires_at WHERE organization_id=:org_id",
         expires_at=(datetime.now(timezone.utc) + timedelta(days=2)).isoformat(),
@@ -88,9 +88,8 @@ def test_trial_subscription_cannot_upload_documents(server, api, ws_url, org_id,
 
     response = upload(ctx, "trial-bill.pdf", PDF)
 
-    assert response.status_code == 402
-    assert "active subscription" in response.json()["detail"].lower()
-    assert not private_storage.exists() or list(private_storage.iterdir()) == []
+    assert response.status_code == 201
+    assert response.json()["filename"] == "trial-bill.pdf"
 
 
 def test_uploaded_documents_expire_after_24_hours_but_recent_and_locked_files_remain(server, api, ws_url, org_id, private_storage):

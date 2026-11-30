@@ -16,7 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useActiveCompany } from "@/features/companies/company-selector";
 import { useCompanies } from "@/features/companies/api";
 import { useBilling } from "@/features/billing/api";
-import { hasActivePlan } from "@/features/billing/plan-access";
+import { hasUploadAccess } from "@/features/billing/plan-access";
 import { FormError } from "@/features/auth/form-error";
 import { LedgerFormDialog } from "@/features/ledgers/ledger-form-dialog";
 import { useLedgerGroups, useLedgers } from "@/features/ledgers/api";
@@ -292,7 +292,7 @@ function UploadForm({
   const queryClient = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
   const [inputKey, setInputKey] = useState(0);
-  const canUpload = hasActivePlan(billing.data?.status, billing.data?.expires_at);
+  const canUpload = hasUploadAccess(billing.data?.status, billing.data?.expires_at);
 
   const accept = kind === "pdf"
     ? ".pdf"
@@ -359,7 +359,7 @@ function UploadForm({
           <p role="alert" className="mb-3 text-sm text-destructive">Could not verify your subscription, so uploads are disabled. {describeError(billing.error)}</p>
         ) : !billing.isPending && !canUpload ? (
           <p role="status" className="mb-3 text-sm text-warning">
-            An active subscription is required to upload files. <Link className="underline" href="/subscription">Go to Billing &amp; Subscription</Link> to renew.
+            An active free trial or subscription is required to upload files. <Link className="underline" href="/subscription">Go to Billing &amp; Subscription</Link> to renew.
           </p>
         ) : null}
         <form onSubmit={submit} className="flex flex-wrap items-end gap-2">

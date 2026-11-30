@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useActiveCompany } from "@/features/companies/company-selector";
 import { useBilling } from "@/features/billing/api";
-import { hasActivePlan } from "@/features/billing/plan-access";
+import { hasUploadAccess } from "@/features/billing/plan-access";
 import { useCreateLedger, useLedgerGroups, useLedgers } from "@/features/ledgers/api";
 import { describeError } from "@/lib/api/errors";
 import { formatAmount } from "@/lib/utils/amount";
@@ -93,7 +93,7 @@ function UploadCard({ companyId, onUploaded }: { companyId: string; onUploaded: 
   const selectedTemplate = templates.data?.find((template) => template.id === templateId);
   const expectedFormat = tabularFile ? "spreadsheet" : pdfFile ? "pdf" : null;
   const matchingTemplate = selectedTemplate?.file_format === expectedFormat ? selectedTemplate : undefined;
-  const canUpload = hasActivePlan(billing.data?.status, billing.data?.expires_at);
+  const canUpload = hasUploadAccess(billing.data?.status, billing.data?.expires_at);
 
   return (
     <section className="rounded-lg border bg-card p-4 shadow-card" aria-label="Upload a statement">
@@ -175,7 +175,7 @@ function UploadCard({ companyId, onUploaded }: { companyId: string; onUploaded: 
         <p role="alert" className="mt-2 text-sm text-destructive">Could not verify your subscription, so uploads are disabled. {describeError(billing.error)}</p>
       ) : !billing.isPending && !canUpload ? (
         <p role="status" className="mt-2 text-sm text-warning">
-          An active subscription is required to upload files. <Link className="underline" href="/subscription">Go to Billing &amp; Subscription</Link> to renew.
+          An active free trial or subscription is required to upload files. <Link className="underline" href="/subscription">Go to Billing &amp; Subscription</Link> to renew.
         </p>
       ) : null}
       {banks.isError ? (

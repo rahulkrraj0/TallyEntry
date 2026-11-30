@@ -8,7 +8,7 @@ import { z } from "zod";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useBilling } from "@/features/billing/api";
-import { hasActivePlan } from "@/features/billing/plan-access";
+import { hasUploadAccess } from "@/features/billing/plan-access";
 import { useActiveCompany } from "@/features/companies/company-selector";
 import { apiRequest } from "@/lib/api/client";
 import { Input } from "@/components/ui/input";
@@ -47,7 +47,7 @@ export function GSTDemoXMLView() {
   const [result, setResult] = useState<Validation | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const canUpload = hasActivePlan(billing.data?.status, billing.data?.expires_at);
+  const canUpload = hasUploadAccess(billing.data?.status, billing.data?.expires_at);
 
   async function loadFile(file?: File) {
     if (!file) return;
@@ -137,7 +137,7 @@ export function GSTDemoXMLView() {
             <p role="alert" className="text-sm text-destructive">Could not verify your subscription, so file uploads are disabled.</p>
           ) : !billing.isPending && !canUpload ? (
             <p role="status" className="text-sm text-warning">
-              An active subscription is required to upload files. <Link className="underline" href="/subscription">Go to Billing &amp; Subscription</Link> to renew.
+              An active free trial or subscription is required to upload files. <Link className="underline" href="/subscription">Go to Billing &amp; Subscription</Link> to renew.
             </p>
           ) : null}
           {fileName ? <p className="text-xs text-muted-foreground">Loaded: {fileName}</p> : null}
