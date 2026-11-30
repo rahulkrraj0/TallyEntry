@@ -8,6 +8,7 @@ from app.domains.bank_imports.router import router as bank_import_router
 from app.domains.companies.router import router as company_router
 from app.domains.connectors.router import router as connector_router
 from app.domains.documents.router import router as document_router
+from app.domains.database_admin.router import admin_router as database_admin_router
 from app.domains.gst.router import router as gst_router
 from app.domains.inventory.router import router as inventory_router
 from app.domains.import_templates import router as import_templates_router
@@ -22,6 +23,7 @@ router = APIRouter()
 router.include_router(auth_router)
 router.include_router(billing_router)
 router.include_router(billing_admin_router)
+router.include_router(database_admin_router)
 router.include_router(audit_router)
 router.include_router(org_router)
 router.include_router(connector_router)

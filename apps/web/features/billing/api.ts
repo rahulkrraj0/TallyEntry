@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
-import { apiRequest } from "@/lib/api/client";
+import { apiDownload, apiRequest } from "@/lib/api/client";
 import { NO_MUTATION_RETRY } from "@/lib/api/retry";
 import {
   adminAuditPageSchema,
@@ -16,6 +16,11 @@ const keys = {
   admin: ["platform-admin", "overview"] as const,
   importTemplateReviews: ["platform-admin", "import-template-reviews"] as const,
 };
+
+const databaseRestoreSchema = z.object({
+  database_name: z.string(),
+  message: z.string(),
+});
 
 export function useBilling() {
   return useQuery({
@@ -74,6 +79,36 @@ export function useAdminImportTemplateReviews(enabled: boolean) {
     enabled,
     queryFn: ({ signal }) =>
       apiRequest("/admin/import-templates/reviews", z.array(importTemplateReviewSchema), { signal }),
+  });
+}
+
+export function useAdminDatabaseBackup() {
+  return useMutation({
+    retry: NO_MUTATION_RETRY,
+    mutationFn: async () => {
+      const blob = await apiDownload("/billing/admin/database/backup");
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `tallyentry-backup-${new Date().toISOString().replace(/[:.]/g, "-")}.dump`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    },
+  });
+}
+
+export function useAdminDatabaseRestore() {
+  return useMutation({
+    retry: NO_MUTATION_RETRY,
+    mutationFn: ({ file, databaseName }: { file: File; databaseName: string }) => {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("database_name", databaseName);
+      return apiRequest("/billing/admin/database/restore", databaseRestoreSchema, {
+        method: "POST",
+        body: form,
+      });
+    },
   });
 }
 

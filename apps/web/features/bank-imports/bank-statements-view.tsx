@@ -37,7 +37,7 @@ import {
   useUpdateTransaction,
   useUploadStatement,
 } from "./api";
-import { approvableIds, fallbackCounterLedger, isBankLedgerSaved, isLocked, postableCount, postingLabel, problemsFrom, statementProblems, suggestLedgerFromNarration } from "./logic";
+import { approvableIds, fallbackCounterLedger, groupTransactions, isBankLedgerSaved, isLocked, postableCount, postingLabel, problemsFrom, statementProblems, suggestLedgerFromNarration } from "./logic";
 import type { ImportSummary, Transaction } from "./schemas";
 
 const SELECT = "h-9 rounded-md border border-input bg-surface px-3 text-sm";
@@ -277,6 +277,7 @@ function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: stri
   const problems = problemsFrom(post.error);
   const rowProblems = statementProblems(d, problems, post.isError ? describeError(post.error) : undefined);
   const hasUncertain = d.transactions.some((t) => t.posting.status === "UNCERTAIN");
+  const transactionGroups = groupTransactions(d.transactions);
   const mutationError = [update.error, bulk.error, setBank.error, createBankLedger.error, del.error, saveRule.error, deleteRule.error].find(Boolean);
 
   return (
@@ -483,47 +484,60 @@ function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: stri
         ) : null}
       </div>
 
-      <div className="overflow-x-auto rounded-md border">
-        <table className="w-full min-w-[960px] table-fixed text-left text-sm">
-          <colgroup>
-            <col style={{ width: "4%" }} />
-            <col style={{ width: "9%" }} />
-            <col style={{ width: "30%" }} />
-            <col style={{ width: "9%" }} />
-            <col style={{ width: "8%" }} />
-            <col style={{ width: "8%" }} />
-            <col style={{ width: "16%" }} />
-            <col style={{ width: "9%" }} />
-            <col style={{ width: "7%" }} />
-          </colgroup>
-          <thead className="border-b bg-muted/50 text-xs text-muted-foreground">
-            <tr>
-              <th scope="col" className="px-3 py-2 font-medium">#</th>
-              <th scope="col" className="px-3 py-2 font-medium">Date</th>
-              <th scope="col" className="px-3 py-2 font-medium">Narration</th>
-              <th scope="col" className="px-3 py-2 font-medium">Voucher type</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">Out</th>
-              <th scope="col" className="px-3 py-2 text-right font-medium">In</th>
-              <th scope="col" className="px-3 py-2 font-medium">Ledger</th>
-              <th scope="col" className="px-3 py-2 font-medium">Review</th>
-              <th scope="col" className="px-3 py-2 font-medium">Tally</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {d.transactions.map((t) => (
-              <Row
-                key={t.id}
-                t={t}
-                ledgers={names}
-                ledgerGroups={ledgerGroups.data?.groups ?? []}
-                ledgerGroupsLoading={ledgerGroups.isPending}
-                bankLedger={bankValue}
-                createLedger={createLedger}
-                onPatch={(body) => update.mutate({ id: t.id, body })}
-              />
-            ))}
-          </tbody>
-        </table>
+      <div className="space-y-2" aria-label="Statement transactions">
+        <TransactionGroup
+          title="Review & post"
+          rows={transactionGroups.review}
+          defaultOpen
+          ledgers={names}
+          ledgerGroups={ledgerGroups.data?.groups ?? []}
+          ledgerGroupsLoading={ledgerGroups.isPending}
+          bankLedger={bankValue}
+          createLedger={createLedger}
+          onPatch={(id, body) => update.mutate({ id, body })}
+        />
+        <TransactionGroup
+          title="Suspense ledger"
+          rows={transactionGroups.suspense}
+          defaultOpen={transactionGroups.suspense.length > 0}
+          ledgers={names}
+          ledgerGroups={ledgerGroups.data?.groups ?? []}
+          ledgerGroupsLoading={ledgerGroups.isPending}
+          bankLedger={bankValue}
+          createLedger={createLedger}
+          onPatch={(id, body) => update.mutate({ id, body })}
+        />
+        <TransactionGroup
+          title="Needs changes"
+          rows={transactionGroups.needsChanges}
+          defaultOpen={transactionGroups.needsChanges.length > 0}
+          ledgers={names}
+          ledgerGroups={ledgerGroups.data?.groups ?? []}
+          ledgerGroupsLoading={ledgerGroups.isPending}
+          bankLedger={bankValue}
+          createLedger={createLedger}
+          onPatch={(id, body) => update.mutate({ id, body })}
+        />
+        <TransactionGroup
+          title="Failed posting"
+          rows={transactionGroups.failed}
+          ledgers={names}
+          ledgerGroups={ledgerGroups.data?.groups ?? []}
+          ledgerGroupsLoading={ledgerGroups.isPending}
+          bankLedger={bankValue}
+          createLedger={createLedger}
+          onPatch={(id, body) => update.mutate({ id, body })}
+        />
+        <TransactionGroup
+          title="Posted to Tally"
+          rows={transactionGroups.posted}
+          ledgers={names}
+          ledgerGroups={ledgerGroups.data?.groups ?? []}
+          ledgerGroupsLoading={ledgerGroups.isPending}
+          bankLedger={bankValue}
+          createLedger={createLedger}
+          onPatch={(id, body) => update.mutate({ id, body })}
+        />
       </div>
 
       {hasUncertain ? (
@@ -563,6 +577,85 @@ function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: stri
         onConfirm={() => del.mutate(d.id, { onSuccess: onDeleted })}
       />
     </section>
+  );
+}
+
+function TransactionGroup({
+  title,
+  rows,
+  defaultOpen = false,
+  ledgers,
+  ledgerGroups,
+  ledgerGroupsLoading,
+  bankLedger,
+  createLedger,
+  onPatch,
+}: {
+  title: string;
+  rows: Transaction[];
+  defaultOpen?: boolean;
+  ledgers: string[];
+  ledgerGroups: string[];
+  ledgerGroupsLoading: boolean;
+  bankLedger: string;
+  createLedger: ReturnType<typeof useCreateLedger>;
+  onPatch: (id: string, body: { ledger_name?: string; review_status?: string }) => void;
+}) {
+  if (rows.length === 0 && title !== "Review & post") return null;
+
+  return (
+    <details className="overflow-hidden rounded-md border" open={defaultOpen}>
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 bg-muted/30 px-3 py-2.5 text-sm font-medium">
+        <span>{title}</span>
+        <span className="rounded-full border bg-background px-2 py-0.5 text-xs text-muted-foreground">{rows.length}</span>
+      </summary>
+      {rows.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[960px] table-fixed text-left text-sm">
+            <colgroup>
+              <col style={{ width: "4%" }} />
+              <col style={{ width: "9%" }} />
+              <col style={{ width: "30%" }} />
+              <col style={{ width: "9%" }} />
+              <col style={{ width: "8%" }} />
+              <col style={{ width: "8%" }} />
+              <col style={{ width: "16%" }} />
+              <col style={{ width: "9%" }} />
+              <col style={{ width: "7%" }} />
+            </colgroup>
+            <thead className="border-b bg-muted/50 text-xs text-muted-foreground">
+              <tr>
+                <th scope="col" className="px-3 py-2 font-medium">#</th>
+                <th scope="col" className="px-3 py-2 font-medium">Date</th>
+                <th scope="col" className="px-3 py-2 font-medium">Narration</th>
+                <th scope="col" className="px-3 py-2 font-medium">Voucher type</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">Out</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">In</th>
+                <th scope="col" className="px-3 py-2 font-medium">Ledger</th>
+                <th scope="col" className="px-3 py-2 font-medium">Review</th>
+                <th scope="col" className="px-3 py-2 font-medium">Tally</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {rows.map((t) => (
+                <Row
+                  key={t.id}
+                  t={t}
+                  ledgers={ledgers}
+                  ledgerGroups={ledgerGroups}
+                  ledgerGroupsLoading={ledgerGroupsLoading}
+                  bankLedger={bankLedger}
+                  createLedger={createLedger}
+                  onPatch={(body) => onPatch(t.id, body)}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="px-3 py-4 text-sm text-muted-foreground">No transactions are waiting for review.</p>
+      )}
+    </details>
   );
 }
 

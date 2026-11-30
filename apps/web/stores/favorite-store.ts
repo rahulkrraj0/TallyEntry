@@ -3,7 +3,7 @@ import { persist } from "zustand/middleware";
 
 interface FavoriteState {
   hrefs: string[];
-  collapsedSections: string[];
+  openSection: string | null;
   toggleFavorite: (href: string) => void;
   toggleSection: (section: string) => void;
 }
@@ -12,7 +12,7 @@ export const useFavoriteStore = create<FavoriteState>()(
   persist(
     (set) => ({
       hrefs: [],
-      collapsedSections: [],
+      openSection: "Workspace",
       toggleFavorite: (href) =>
         set((state) => ({
           hrefs: state.hrefs.includes(href)
@@ -21,15 +21,13 @@ export const useFavoriteStore = create<FavoriteState>()(
         })),
       toggleSection: (section) =>
         set((state) => ({
-          collapsedSections: state.collapsedSections.includes(section)
-            ? state.collapsedSections.filter((item) => item !== section)
-            : [...state.collapsedSections, section],
+          openSection: state.openSection === section ? null : section,
         })),
     }),
     {
       name: "tallyentry-favorites",
       skipHydration: true,
-      partialize: (state) => ({ hrefs: state.hrefs, collapsedSections: state.collapsedSections }),
+      partialize: (state) => ({ hrefs: state.hrefs, openSection: state.openSection }),
     },
   ),
 );

@@ -25,6 +25,40 @@ export function postableCount(d: Pick<ImportDetail, "transactions">): number {
   return d.transactions.filter((t) => t.review_status === "APPROVED" && !isLocked(t)).length;
 }
 
+export interface TransactionGroups {
+  review: Transaction[];
+  suspense: Transaction[];
+  needsChanges: Transaction[];
+  failed: Transaction[];
+  posted: Transaction[];
+}
+
+export function groupTransactions(transactions: Transaction[]): TransactionGroups {
+  const groups: TransactionGroups = {
+    review: [],
+    suspense: [],
+    needsChanges: [],
+    failed: [],
+    posted: [],
+  };
+
+  for (const transaction of transactions) {
+    if (transaction.posting.status === "SUCCEEDED") {
+      groups.posted.push(transaction);
+    } else if (transaction.posting.status === "FAILED") {
+      groups.failed.push(transaction);
+    } else if (transaction.ledger_name.trim().toLocaleLowerCase() === "suspense") {
+      groups.suspense.push(transaction);
+    } else if (transaction.issues.length > 0) {
+      groups.needsChanges.push(transaction);
+    } else {
+      groups.review.push(transaction);
+    }
+  }
+
+  return groups;
+}
+
 /** A typed bank ledger is safe to post only after the API confirms it was saved on this import. */
 export function isBankLedgerSaved(selectedName: string, savedName: string | null): boolean {
   return Boolean(savedName && selectedName.trim().toLocaleLowerCase() === savedName.trim().toLocaleLowerCase());

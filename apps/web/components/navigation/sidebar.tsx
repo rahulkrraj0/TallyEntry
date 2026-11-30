@@ -78,7 +78,7 @@ function NavLink({
 function NavList({ collapsed }: { collapsed: boolean }) {
   const pathname = usePathname();
   const hrefs = useFavoriteStore((state) => state.hrefs);
-  const collapsedSections = useFavoriteStore((state) => state.collapsedSections);
+  const openSection = useFavoriteStore((state) => state.openSection);
   const toggleFavorite = useFavoriteStore((state) => state.toggleFavorite);
   const toggleSection = useFavoriteStore((state) => state.toggleSection);
   const session = useSession();
@@ -103,7 +103,7 @@ function NavList({ collapsed }: { collapsed: boolean }) {
   }
 
   function renderSection(title: string, items: NavItem[]) {
-    const isCollapsed = collapsedSections.includes(title);
+    const isCollapsed = openSection !== title;
     const sectionId = `nav-section-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
     return (
       <div key={title} className="min-w-0">
@@ -136,9 +136,10 @@ function NavList({ collapsed }: { collapsed: boolean }) {
   return (
     <nav aria-label="Main" className={cn("flex-1 overflow-y-auto py-3", collapsed ? "space-y-3 px-3" : "space-y-3 px-3")}>
       {renderSection("Favorites", favorites)}
-      {NAV_SECTIONS.map((section) =>
-        renderSection(section.title, section.items.filter((item) => !item.adminOnly || isPlatformAdmin)),
-      )}
+      {NAV_SECTIONS.map((section) => {
+        const items = section.items.filter((item) => !item.adminOnly || isPlatformAdmin);
+        return items.length ? renderSection(section.title, items) : null;
+      })}
     </nav>
   );
 }

@@ -60,6 +60,23 @@ Open http://localhost:3000.
 
 Checks: `pytest` in `services/api`; `npm run typecheck && npm run lint && npm test` in `apps/web`.
 
+## PostgreSQL backup and restore (without documents)
+
+For the complete step-by-step guide, see [PostgreSQL Backup and Restore](../../DATABASE-BACKUP-RESTORE.md).
+
+From the project root, with Docker Compose and the `db` service running:
+
+```powershell
+.\scripts\database\backup.ps1
+.\scripts\database\restore.ps1 -BackupPath .\database-backups\tallyentry-YYYYMMDD-HHMMSS.dump
+```
+
+Verified platform administrators can create and restore archives from **Platform Administration**. The APIs independently enforce the platform-admin allowlist. The host-side scripts are an alternative for Windows server administrators and require PowerShell elevation. Backups are PostgreSQL custom-format archives saved under `database-backups/` (ignored by Git) when using scripts. The export excludes all rows from `public.documents` and does not copy the `tallyentry-documents` volume or any other files. It retains only the empty table schema so the restored app remains compatible. Document Center uploads and generated document exports are not included. Keep database backups private: they still contain the rest of the application data.
+
+Restore creates a **new, separate database** and refuses archives containing rows from the `documents` table. It does not replace or modify the currently configured database. After a successful restore, set `POSTGRES_DB` in the root `.env` to the printed restored database name, then run `docker compose up -d api web` to point the app at that restored data. The old database remains available and unchanged, including its documents. To switch back, restore the previous `POSTGRES_DB` value and restart `api` and `web`.
+
+The scripts use the PostgreSQL tools inside the Compose `db` container; no PostgreSQL client installation on Windows is needed. The API container also includes PostgreSQL 16 client tools for the admin endpoints. The API does not keep downloaded backup archives. Restore requires the API database role to have `CREATEDB` permission and always creates a separate database. Neither scripts nor admin endpoints print database passwords. The first database initialization still follows the existing Compose volume setup.
+
 ## 2. Email (SMTP)
 
 Used for password reset, email verification and team invitations. Set in the backend `.env`:

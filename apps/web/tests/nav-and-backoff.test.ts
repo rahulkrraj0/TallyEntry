@@ -8,7 +8,7 @@ describe("nav config", () => {
   it("matches the sections required by the product spec", () => {
     assert.deepEqual(
       NAV_SECTIONS.map((s) => s.title),
-      ["Workspace", "Accounting Masters", "Transactions", "Inventory", "Reports", "Document Center", "System"],
+      ["Workspace", "Document Center", "Accounting Masters", "Transactions", "Reports", "Inventory", "Administration", "System"],
     );
   });
 
@@ -22,10 +22,22 @@ describe("nav config", () => {
     assert.equal(new Set(hrefs).size, hrefs.length);
   });
 
-  it("shows platform administration in favorites only to platform admins", () => {
+  it("keeps every administration route restricted to platform admins", () => {
     assert.equal(favoriteNavItems(["/platform-admin"]).length, 0);
-    assert.equal(favoriteNavItems(["/platform-admin"], true)[0]?.label, "Platform administration");
+    assert.equal(favoriteNavItems(["/platform-admin"], true)[0]?.label, "Admin overview");
     assert.equal(findNavItem("/platform-admin")?.adminOnly, true);
+    for (const route of [
+      "/platform-admin",
+      "/platform-admin/organizations",
+      "/platform-admin/payments",
+      "/platform-admin/import-reviews",
+      "/platform-admin/referrals",
+      "/platform-admin/audit",
+      "/platform-admin/database",
+    ]) {
+      assert.equal(findNavItem(route)?.adminOnly, true, `${route} must be admin-only`);
+      assert.equal(findNavItem(route)?.availability, "supported", `${route} must resolve to a page`);
+    }
   });
 
   it("explains what is missing for every unsupported or partial item", () => {
@@ -38,8 +50,8 @@ describe("nav config", () => {
 
   it("marks the API-backed accounting sections as supported", () => {
     for (const route of [
-      "/masters/groups",
-      "/masters/voucher-types",
+      "/masters/stock-groups",
+      "/vouchers",
       "/sales",
       "/vouchers",
       "/reports/daybook",

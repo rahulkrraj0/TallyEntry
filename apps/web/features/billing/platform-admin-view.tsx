@@ -1,6 +1,7 @@
 "use client";
 
 import { ChevronDown } from "lucide-react";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 
 import { ErrorState } from "@/components/feedback/error-state";
@@ -15,6 +16,8 @@ import { useSession } from "@/features/auth/api";
 import { FormError } from "@/features/auth/form-error";
 import {
   useAdminAudit,
+  useAdminDatabaseBackup,
+  useAdminDatabaseRestore,
   useAdminImportTemplateReviews,
   useAdminOverview,
   useGrantSubscription,
@@ -24,23 +27,49 @@ import {
   useSetUserActive,
 } from "./api";
 
+export type PlatformAdminSection =
+  | "overview"
+  | "organizations"
+  | "payments"
+  | "import-reviews"
+  | "referrals"
+  | "audit"
+  | "database";
+
+const ADMIN_SECTIONS: Array<{ key: Exclude<PlatformAdminSection, "overview">; title: string; description: string; href: string }> = [
+  { key: "organizations", title: "Organizations & users", description: "Review trials, organizations, user access, and subscriptions.", href: "/platform-admin/organizations" },
+  { key: "payments", title: "Payment review", description: "Manually review submitted payment references.", href: "/platform-admin/payments" },
+  { key: "import-reviews", title: "Format reviews", description: "Review custom import formats submitted for administrator review.", href: "/platform-admin/import-reviews" },
+  { key: "referrals", title: "Referrals & payouts", description: "Review referral rewards and payout details.", href: "/platform-admin/referrals" },
+  { key: "audit", title: "Admin audit log", description: "Inspect recorded platform administrator actions.", href: "/platform-admin/audit" },
+  { key: "database", title: "Database backup", description: "Export or restore PostgreSQL data without document records or files.", href: "/platform-admin/database" },
+];
+
 function date(value: string | null): string {
   return value ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(value)) : "—";
 }
 
-export function PlatformAdminView() {
+export function PlatformAdminView({ section = "overview" }: { section?: PlatformAdminSection }) {
   const session = useSession();
   const isAdmin = session.data?.user.is_platform_admin === true;
-  const overview = useAdminOverview(isAdmin);
+  const needsOverview = section === "organizations" || section === "payments" || section === "referrals";
+  const overview = useAdminOverview(isAdmin && needsOverview);
   const [auditPage, setAuditPage] = useState(0);
-  const audit = useAdminAudit(isAdmin, auditPage);
-  const templateReviews = useAdminImportTemplateReviews(isAdmin);
+  const audit = useAdminAudit(isAdmin && section === "audit", auditPage);
+  const templateReviews = useAdminImportTemplateReviews(isAdmin && section === "import-reviews");
+  const databaseBackup = useAdminDatabaseBackup();
+  const databaseRestore = useAdminDatabaseRestore();
   const review = useReviewPayment();
   const reviewImportTemplate = useReviewImportTemplate();
   const markRewardPaid = useMarkRewardPaid();
   const grantSubscription = useGrantSubscription();
   const setUserActive = useSetUserActive();
   const [search, setSearch] = useState("");
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  const [restoreDatabaseName, setRestoreDatabaseName] = useState(
+    () => `tallyentry_restore_${new Date().toISOString().replace(/\D/g, "").slice(0, 14)}`,
+  );
+  const [restoreFileInputKey, setRestoreFileInputKey] = useState(0);
   const [decision, setDecision] = useState<{ id: string; organization: string; action: "approve" | "reject" } | null>(null);
   const [reason, setReason] = useState("");
   const [grant, setGrant] = useState<{ id: string; name: string } | null>(null);
@@ -92,23 +121,136 @@ export function PlatformAdminView() {
       </>
     );
   }
-  if (overview.isPending) return <Skeleton className="h-64" />;
-  if (overview.isError) return <ErrorState error={overview.error} onRetry={() => void overview.refetch()} />;
+  if (needsOverview && overview.isPending) return <Skeleton className="h-64" />;
+  if (needsOverview && overview.isError) return <ErrorState error={overview.error} onRetry={() => void overview.refetch()} />;
 
-  const pendingPayments = overview.data.payments.filter((payment) => payment.status === "pending");
-  const rewards = overview.data.referral_rewards;
-  const payoutsDue = overview.data.payouts_due;
+  const pendingPayments = (overview.data?.payments ?? []).filter((payment) => payment.status === "pending");
+  const rewards = overview.data?.referral_rewards ?? [];
+  const payoutsDue = overview.data?.payouts_due ?? [];
+  const pageTitle = section === "overview"
+    ? "Platform administration"
+    : ADMIN_SECTIONS.find((item) => item.key === section)?.title ?? "Platform administration";
 
   return (
     <>
-      <PageHeader title="Platform administration" description="Review subscriptions, organizations, users, and referral rewards. Verify demo payment references manually; this page does not confirm real payment." />
+      <PageHeader
+        title={pageTitle}
+        description={section === "overview"
+          ? "Choose an administration area. These tools are only available to verified platform administrators."
+          : "Platform administrator tools. Access is verified by the server for every administrative request."}
+      />
       <div className="space-y-5">
-        <Input aria-label="Search users and organizations" placeholder="Search organization, owner, or user" value={search} onChange={(event) => setSearch(event.target.value)} />
-        {review.isError ? <FormError error={review.error} /> : null}
-        {templateReviews.isError ? <FormError error={templateReviews.error} /> : null}
-        {reviewImportTemplate.isError ? <FormError error={reviewImportTemplate.error} /> : null}
-        {grantSubscription.isError ? <FormError error={grantSubscription.error} /> : null}
-        {setUserActive.isError ? <FormError error={setUserActive.error} /> : null}
+        {section === "overview" ? (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {ADMIN_SECTIONS.map((item) => (
+              <Link key={item.key} href={item.href} className="rounded-lg border bg-card p-4 shadow-card transition-colors hover:bg-muted/40">
+                <h2 className="font-semibold">{item.title}</h2>
+                <p className="mt-1 text-sm text-muted-foreground">{item.description}</p>
+              </Link>
+            ))}
+          </div>
+        ) : null}
+        {section === "organizations" ? (
+          <Input aria-label="Search users and organizations" placeholder="Search organization, owner, or user" value={search} onChange={(event) => setSearch(event.target.value)} />
+        ) : null}
+        {section === "database" ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Database backup and restore</CardTitle>
+            <CardDescription>
+              Restricted to verified platform administrators. Backups exclude document records and uploaded files.
+              Restores create a separate database and never switch or overwrite the active database.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {databaseBackup.isError ? <FormError error={databaseBackup.error} /> : null}
+            {databaseRestore.isError ? <FormError error={databaseRestore.error} /> : null}
+            {databaseRestore.isSuccess ? (
+              <p role="status" className="rounded-md border border-success/30 bg-success/10 p-3 text-sm">
+                Restored to <code>{databaseRestore.data.database_name}</code>. {databaseRestore.data.message}
+                Set <code>POSTGRES_DB</code> on the server to this database name and restart the API and web services when you are ready to switch.
+              </p>
+            ) : null}
+            <div className="space-y-2">
+              <h3 className="text-sm font-medium">Export backup</h3>
+              <p className="text-xs text-muted-foreground">
+                Downloads a PostgreSQL archive to your computer. The server does not keep a backup copy.
+              </p>
+              <Button
+                variant="outline"
+                disabled={databaseBackup.isPending || databaseRestore.isPending}
+                onClick={() => databaseBackup.mutate()}
+              >
+                {databaseBackup.isPending ? "Creating backup…" : "Create and download backup"}
+              </Button>
+            </div>
+            <div className="space-y-3 border-t pt-4">
+              <div>
+                <h3 className="text-sm font-medium">Import backup into a new database</h3>
+                <p className="text-xs text-muted-foreground">
+                  Select a backup archive created by TallyEntry. Archives containing document records are rejected.
+                  Archives are limited to 512 MB, and the configured database role must have permission to create databases.
+                </p>
+              </div>
+              <label className="grid max-w-xl gap-1 text-sm">
+                Backup archive (.dump)
+                <Input
+                  key={restoreFileInputKey}
+                  type="file"
+                  accept=".dump,application/octet-stream"
+                  onChange={(event) => {
+                    setRestoreFile(event.target.files?.[0] ?? null);
+                    databaseRestore.reset();
+                  }}
+                  disabled={databaseRestore.isPending || databaseBackup.isPending}
+                />
+              </label>
+              <label className="grid max-w-xl gap-1 text-sm">
+                New database name
+                <Input
+                  value={restoreDatabaseName}
+                  onChange={(event) => {
+                    setRestoreDatabaseName(event.target.value);
+                    databaseRestore.reset();
+                  }}
+                  pattern="tallyentry_restore_[a-z0-9_]+"
+                  maxLength={63}
+                  autoComplete="off"
+                  disabled={databaseRestore.isPending || databaseBackup.isPending}
+                />
+                <span className="text-xs text-muted-foreground">
+                  Must start with <code>tallyentry_restore_</code>. This operation will not change the active database.
+                </span>
+              </label>
+              <Button
+                variant="destructive"
+                disabled={
+                  !restoreFile ||
+                  !/^tallyentry_restore_[a-z0-9_]{1,44}$/.test(restoreDatabaseName) ||
+                  databaseRestore.isPending ||
+                  databaseBackup.isPending
+                }
+                onClick={() => {
+                  if (restoreFile) {
+                    databaseRestore.mutate(
+                      { file: restoreFile, databaseName: restoreDatabaseName },
+                      {
+                        onSuccess: () => {
+                          setRestoreFile(null);
+                          setRestoreFileInputKey((key) => key + 1);
+                        },
+                      },
+                    );
+                  }
+                }}
+              >
+                {databaseRestore.isPending ? "Restoring…" : "Restore into new database"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+        ) : null}
+        {section === "import-reviews" ? (
         <Card>
           <CardHeader>
             <CardTitle>Custom formats awaiting review ({templateReviews.data?.length ?? 0})</CardTitle>
@@ -117,6 +259,8 @@ export function PlatformAdminView() {
             </CardDescription>
           </CardHeader>
           <CardContent>
+            {templateReviews.isError ? <FormError error={templateReviews.error} /> : null}
+            {reviewImportTemplate.isError ? <FormError error={reviewImportTemplate.error} /> : null}
             {templateReviews.isPending ? (
               <Skeleton className="h-16" />
             ) : templateReviews.data?.length ? (
@@ -159,6 +303,8 @@ export function PlatformAdminView() {
             ) : <p className="text-sm text-muted-foreground">No custom formats are awaiting review.</p>}
           </CardContent>
         </Card>
+        ) : null}
+        {section === "payments" ? (
         <Card>
           <CardHeader>
             <CardTitle>Pending payment references ({pendingPayments.length})</CardTitle>
@@ -183,7 +329,9 @@ export function PlatformAdminView() {
             ) : <p className="text-sm text-muted-foreground">There are no pending submissions.</p>}
           </CardContent>
         </Card>
+        ) : null}
 
+        {section === "organizations" ? (
         <Card>
           <CardHeader>
             <CardTitle>Organizations and users ({organizationTrees.length})</CardTitle>
@@ -270,7 +418,9 @@ export function PlatformAdminView() {
             {!organizationTrees.length && !unassignedUsers.length ? <p className="text-sm text-muted-foreground">No organizations or users match your search.</p> : null}
           </CardContent>
         </Card>
+        ) : null}
 
+        {section === "audit" ? (
         <Card>
           <CardHeader>
             <CardTitle>Platform admin audit log</CardTitle>
@@ -315,7 +465,10 @@ export function PlatformAdminView() {
             ) : null}
           </CardContent>
         </Card>
+        ) : null}
 
+        {section === "referrals" ? (
+          <>
         <Card>
           <CardHeader><CardTitle>Referral rewards</CardTitle><CardDescription>₹100 is accrued for each manually approved renewal after a referred organization&apos;s first activation.</CardDescription></CardHeader>
           <CardContent>
@@ -363,8 +516,11 @@ export function PlatformAdminView() {
             ) : <p className="text-sm text-muted-foreground">No referral payouts are currently due.</p>}
           </CardContent>
         </Card>
+          </>
+        ) : null}
       </div>
 
+      {section === "payments" ? (
       <Dialog
         open={decision !== null}
         title={`${decision?.action === "approve" ? "Approve payment for" : "Reject payment for"} ${decision?.organization ?? "organization"}?`}
@@ -396,6 +552,8 @@ export function PlatformAdminView() {
           </Button>
         </div>
       </Dialog>
+      ) : null}
+      {section === "import-reviews" ? (
       <Dialog
         open={templateDecision !== null}
         title={`${templateDecision?.status === "approved" ? "Approve review of" : "Reject"} ${templateDecision?.name ?? "custom format"}?`}
@@ -426,42 +584,47 @@ export function PlatformAdminView() {
           </Button>
         </div>
       </Dialog>
-      <Dialog
-        open={grant !== null}
-        title={`Grant 28 days to ${grant?.name ?? "organization"}?`}
-        description="This manually activates or extends this organization subscription. Enter a reason for the audit log."
-        onClose={() => setGrant(null)}
-      >
-        <label className="grid gap-1 text-sm">Reason<Input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} /></label>
-        <FormError error={grantSubscription.error} />
-        <div className="flex justify-end gap-2">
-          <Button variant="outline" disabled={grantSubscription.isPending} onClick={() => setGrant(null)}>Cancel</Button>
-          <Button disabled={!grant || reason.trim().length < 3 || grantSubscription.isPending} onClick={() => grant && grantSubscription.mutate({ organizationId: grant.id, reason: reason.trim() }, { onSuccess: () => { setGrant(null); setAuditPage(0); } })}>
-            {grantSubscription.isPending ? "Working…" : "Grant 28 days"}
-          </Button>
-        </div>
-      </Dialog>
-      <Dialog
-        open={userAction !== null}
-        title={`${userAction?.activate ? "Enable" : "Disable"} ${userAction?.name ?? "user"}?`}
-        description={userAction?.activate
-          ? "This restores account access."
-          : "This disables the account, revokes refresh sessions, and blocks future requests. Enter a reason."}
-        onClose={() => setUserAction(null)}
-      >
-        <label className="grid gap-1 text-sm">Reason<Input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} /></label>
-        <FormError error={setUserActive.error} />
-        <div className="flex justify-end gap-2">
-          <Button variant="outline" disabled={setUserActive.isPending} onClick={() => setUserAction(null)}>Cancel</Button>
-          <Button
-            variant={userAction?.activate ? "default" : "destructive"}
-            disabled={!userAction || reason.trim().length < 3 || setUserActive.isPending}
-            onClick={() => userAction && setUserActive.mutate({ userId: userAction.id, is_active: userAction.activate, reason: reason.trim() }, { onSuccess: () => { setUserAction(null); setAuditPage(0); } })}
+      ) : null}
+      {section === "organizations" ? (
+        <>
+          <Dialog
+            open={grant !== null}
+            title={`Grant 28 days to ${grant?.name ?? "organization"}?`}
+            description="This manually activates or extends this organization subscription. Enter a reason for the audit log."
+            onClose={() => setGrant(null)}
           >
-            {setUserActive.isPending ? "Working…" : userAction?.activate ? "Enable account" : "Disable account"}
-          </Button>
-        </div>
-      </Dialog>
+            <label className="grid gap-1 text-sm">Reason<Input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} /></label>
+            <FormError error={grantSubscription.error} />
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" disabled={grantSubscription.isPending} onClick={() => setGrant(null)}>Cancel</Button>
+              <Button disabled={!grant || reason.trim().length < 3 || grantSubscription.isPending} onClick={() => grant && grantSubscription.mutate({ organizationId: grant.id, reason: reason.trim() }, { onSuccess: () => { setGrant(null); setAuditPage(0); } })}>
+                {grantSubscription.isPending ? "Working…" : "Grant 28 days"}
+              </Button>
+            </div>
+          </Dialog>
+          <Dialog
+            open={userAction !== null}
+            title={`${userAction?.activate ? "Enable" : "Disable"} ${userAction?.name ?? "user"}?`}
+            description={userAction?.activate
+              ? "This restores account access."
+              : "This disables the account, revokes refresh sessions, and blocks future requests. Enter a reason."}
+            onClose={() => setUserAction(null)}
+          >
+            <label className="grid gap-1 text-sm">Reason<Input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} /></label>
+            <FormError error={setUserActive.error} />
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" disabled={setUserActive.isPending} onClick={() => setUserAction(null)}>Cancel</Button>
+              <Button
+                variant={userAction?.activate ? "default" : "destructive"}
+                disabled={!userAction || reason.trim().length < 3 || setUserActive.isPending}
+                onClick={() => userAction && setUserActive.mutate({ userId: userAction.id, is_active: userAction.activate, reason: reason.trim() }, { onSuccess: () => { setUserAction(null); setAuditPage(0); } })}
+              >
+                {setUserActive.isPending ? "Working…" : userAction?.activate ? "Enable account" : "Disable account"}
+              </Button>
+            </div>
+          </Dialog>
+        </>
+      ) : null}
     </>
   );
 }

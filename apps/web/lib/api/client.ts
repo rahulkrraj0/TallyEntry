@@ -85,6 +85,21 @@ async function send(path: string, { method = "GET", body, signal }: RequestOptio
   return { response, data: await readBody(response) };
 }
 
+async function sendRaw(path: string, signal?: AbortSignal): Promise<Response> {
+  try {
+    return await fetch(`${API_URL}${API_PREFIX}${path}`, {
+      credentials: "include",
+      signal,
+      headers: { Accept: "application/octet-stream" },
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw new ApiError("Request cancelled", 0, "aborted");
+    }
+    throw new ApiError("Could not reach the TallyEntry server", 0, "network");
+  }
+}
+
 /**
  * Typed request to the TallyEntry API.
  *
@@ -130,4 +145,28 @@ export async function apiRequest<S extends z.ZodTypeAny>(
     );
   }
   return parsed.data;
+}
+
+/** Authenticated download using the same single-flight session refresh as JSON requests. */
+export async function apiDownload(path: string, options: Omit<RequestOptions, "body" | "method"> = {}): Promise<Blob> {
+  let response = await sendRaw(path, options.signal);
+
+  if (response.status === 401 && shouldAttemptRefresh(path)) {
+    if (await refreshSession()) {
+      response = await sendRaw(path, options.signal);
+    }
+    if (response.status === 401) unauthorizedHandler?.();
+  }
+
+  if (!response.ok) {
+    const data = await readBody(response);
+    throw new ApiError(
+      extractMessage(data, `Request failed (${response.status})`),
+      response.status,
+      kindFromStatus(response.status),
+      data,
+    );
+  }
+
+  return response.blob();
 }

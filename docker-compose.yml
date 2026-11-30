@@ -15,13 +15,13 @@ services:
     environment:
       POSTGRES_USER: tallyentry
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-tallyentry}"
-      POSTGRES_DB: tallyentry
+      POSTGRES_DB: "${POSTGRES_DB:-tallyentry}"
     ports:
       - "127.0.0.1:5433:5432" # host-only access; cannot clash with a Postgres installed on your PC
     volumes:
       - tallyentry-pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tallyentry -d tallyentry"]
+      test: ["CMD-SHELL", "pg_isready -U tallyentry -d \"$${POSTGRES_DB:-tallyentry}\""]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -38,7 +38,7 @@ services:
       db:
         condition: service_healthy
     environment:
-      TALLYENTRY_DATABASE_URL: "postgresql+asyncpg://tallyentry:${POSTGRES_PASSWORD:-tallyentry}@db:5432/tallyentry"
+      TALLYENTRY_DATABASE_URL: "postgresql+asyncpg://tallyentry:${POSTGRES_PASSWORD:-tallyentry}@db:5432/${POSTGRES_DB:-tallyentry}"
       TALLYENTRY_AUTO_CREATE_TABLES: "true"        # dev only: creates tables on startup (no Alembic migrations in the project yet)
       TALLYENTRY_JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET in the .env file next to docker-compose.yml}"
       TALLYENTRY_TRIAL_DEVICE_HASH_SECRET: "${TRIAL_DEVICE_HASH_SECRET:-}"

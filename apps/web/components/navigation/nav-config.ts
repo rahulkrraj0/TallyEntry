@@ -160,6 +160,18 @@ export const NAV_SECTIONS: NavSection[] = [
     ],
   },
   {
+    title: "Administration",
+    items: [
+      { label: "Admin overview", href: "/platform-admin", icon: "ShieldCheck", availability: "supported", adminOnly: true },
+      { label: "Organizations & users", href: "/platform-admin/organizations", icon: "Users", availability: "supported", adminOnly: true },
+      { label: "Payment review", href: "/platform-admin/payments", icon: "CreditCard", availability: "supported", adminOnly: true },
+      { label: "Format reviews", href: "/platform-admin/import-reviews", icon: "FileType", availability: "supported", adminOnly: true },
+      { label: "Referrals & payouts", href: "/platform-admin/referrals", icon: "HandCoins", availability: "supported", adminOnly: true },
+      { label: "Admin audit log", href: "/platform-admin/audit", icon: "History", availability: "supported", adminOnly: true },
+      { label: "Database backup", href: "/platform-admin/database", icon: "Files", availability: "supported", adminOnly: true },
+    ],
+  },
+  {
     title: "System",
     items: [
       {
@@ -173,7 +185,6 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Jobs & Activity", href: "/sync/jobs", icon: "Activity", availability: "supported", phase: 8 },
       { label: "Users & Permissions", href: "/users", icon: "Users", availability: "supported", phase: 9 },
       { label: "Billing & Subscription", href: "/subscription", icon: "CreditCard", availability: "supported", phase: 10 },
-      { label: "Platform administration", href: "/platform-admin", icon: "ShieldCheck", availability: "supported", adminOnly: true },
       { label: "Help & Support", href: "/support", icon: "CircleHelp", availability: "supported", phase: 10 },
       {
         label: "Audit Logs",

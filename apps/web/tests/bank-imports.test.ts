@@ -5,6 +5,7 @@ import { ApiError } from "../lib/api/errors.ts";
 import {
   approvableIds,
   fallbackCounterLedger,
+  groupTransactions,
   isBankLedgerSaved,
   isBusy,
   isLocked,
@@ -103,6 +104,27 @@ describe("bank import logic", () => {
       row({ id: "d", review_status: "SKIPPED" }),
     ]);
     assert.equal(postableCount(d), 2);
+  });
+
+  it("groups posted, failed, Suspense, needs-changes, and open rows separately", () => {
+    const groups = groupTransactions(detail([
+      row({ id: "open", ledger_name: "Rent" }),
+      row({ id: "suspense", ledger_name: " Suspense " }),
+      row({ id: "needs-changes", ledger_name: "Rent", issues: ["Date is missing"] }),
+      row({ id: "failed", posting: { status: "FAILED" }, issues: ["Date is missing"] }),
+      row({ id: "posted", posting: { status: "SUCCEEDED" } }),
+    ]).transactions);
+
+    assert.deepEqual(groups.review.map((t) => t.id), ["open"]);
+    assert.deepEqual(groups.suspense.map((t) => t.id), ["suspense"]);
+    assert.deepEqual(groups.needsChanges.map((t) => t.id), ["needs-changes"]);
+    assert.deepEqual(groups.failed.map((t) => t.id), ["failed"]);
+    assert.deepEqual(groups.posted.map((t) => t.id), ["posted"]);
+    assert.equal(
+      Object.values(groups).flat().length,
+      5,
+      "each transaction should appear in exactly one group",
+    );
   });
 
   it("requires the selected bank ledger to be saved before posting", () => {
