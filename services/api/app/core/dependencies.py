@@ -76,7 +76,7 @@ class CompanyContext:
     company: TallyCompany
     connector_id: uuid.UUID
     session: AsyncSession
-    has_active_subscription: bool = False
+    has_upload_subscription: bool = False
 
 
 async def _check_active_subscription(
@@ -95,6 +95,29 @@ async def _check_active_subscription(
     if subscription.status == "legacy":
         return True  # legacy orgs keep full access
     if subscription.status not in {"active", "trial"} or subscription.expires_at is None:
+        return False
+    expiry = subscription.expires_at
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    return expiry > datetime.now(timezone.utc)
+
+
+async def _check_upload_subscription(
+    session: AsyncSession, organization_id: uuid.UUID,
+) -> bool:
+    """Uploads require a paid active plan; trial and pending plans remain read-only."""
+    subscription = (
+        await session.execute(
+            select(OrganizationSubscription).where(
+                OrganizationSubscription.organization_id == organization_id
+            )
+        )
+    ).scalar_one_or_none()
+    if subscription is None:
+        return False
+    if subscription.status == "legacy":
+        return True
+    if subscription.status != "active" or subscription.expires_at is None:
         return False
     expiry = subscription.expires_at
     if expiry.tzinfo is None:
@@ -130,22 +153,22 @@ async def get_company_access(
         company.connector_id = connector.id
         await session.commit()
 
-    has_active = await _check_active_subscription(session, company.organization_id)
+    has_upload_subscription = await _check_upload_subscription(session, company.organization_id)
 
     return CompanyContext(
         user=user,
         company=company,
         connector_id=connector.id,
         session=session,
-        has_active_subscription=has_active,
+        has_upload_subscription=has_upload_subscription,
     )
 
 
 async def get_company_upload_access(
     ctx: CompanyContext = Depends(get_company_access),
 ) -> CompanyContext:
-    """Reject file uploads (and any other write that explicitly opts-in) when the subscription is inactive."""
-    if not ctx.has_active_subscription:
+    """Reject uploads during trials and whenever there is no currently paid active subscription."""
+    if not ctx.has_upload_subscription:
         raise HTTPException(
             status.HTTP_402_PAYMENT_REQUIRED,
             "An active subscription is required to upload files. Open Billing & Subscription to renew.",
