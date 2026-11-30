@@ -133,6 +133,28 @@ export function suggestLedgerFromNarration(narration: string, ledgers: string[],
   return first.name;
 }
 
+export function resolveSuggestedLedger(
+  narration: string,
+  ledgers: string[],
+  bankLedger: string,
+  serverSuggestion: string | null | undefined,
+  ledgersUnavailable: boolean,
+  ruleConflict: boolean,
+): string | null {
+  if (ruleConflict) return null;
+  const narrationSuggestion = suggestLedgerFromNarration(narration, ledgers, bankLedger);
+  if (narrationSuggestion) return narrationSuggestion;
+  if (
+    !serverSuggestion ||
+    serverSuggestion.trim().toLocaleLowerCase() === "suspense" ||
+    serverSuggestion.trim().toLocaleLowerCase() === bankLedger.trim().toLocaleLowerCase()
+  ) return null;
+  if (ledgersUnavailable || ledgers.some((name) => name.trim().toLocaleLowerCase() === serverSuggestion.trim().toLocaleLowerCase())) {
+    return serverSuggestion;
+  }
+  return null;
+}
+
 export interface PostProblem {
   seq: number | null;
   code: string;

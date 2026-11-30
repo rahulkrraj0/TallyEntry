@@ -12,6 +12,7 @@ import {
   postableCount,
   postingLabel,
   problemsFrom,
+  resolveSuggestedLedger,
   shouldAutoAssignSuggestion,
   statementProblems,
   suggestLedgerFromNarration,
@@ -68,6 +69,13 @@ describe("bank import logic", () => {
       suggestLedgerFromNarration("OFFICE PAYMENT", ["Office Rent", "Office Supplies"]),
       null,
     );
+  });
+
+  it("uses a saved historical suggestion when Tally is offline, but validates it against a live ledger list", () => {
+    assert.equal(resolveSuggestedLedger("UPI transfer", [], "", "Krishna", true, false), "Krishna");
+    assert.equal(resolveSuggestedLedger("UPI transfer", [], "", "Krishna", false, false), null);
+    assert.equal(resolveSuggestedLedger("UPI transfer", ["Krishna"], "", "Krishna", false, false), "Krishna");
+    assert.equal(resolveSuggestedLedger("UPI transfer", [], "", "Krishna", true, true), null);
   });
 
   it("parses the API shape and keeps money as strings", () => {
