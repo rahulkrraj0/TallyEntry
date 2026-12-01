@@ -286,6 +286,8 @@ public static class CloudWire
 /// </summary>
 public sealed class WebSocketCloudTransport : ICloudTransport, IJobSignal, IDisposable
 {
+    private const int MaxInitialConnectAttempts = 3;
+
     private readonly CloudTransportOptions _opt;
     private readonly DeviceCredentialStore _creds;
     private readonly BridgeQueries _queries;
@@ -386,18 +388,7 @@ public sealed class WebSocketCloudTransport : ICloudTransport, IJobSignal, IDisp
             if (_ws is { State: WebSocketState.Open } again) return again;
             Teardown();
             var creds = _creds.Load() ?? throw new BridgeException("NOT_PAIRED", "Not paired.");
-            var ws = new ClientWebSocket();
-            ws.Options.SetRequestHeader("Authorization", "Bearer " + creds.DeviceToken);
-            ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(_opt.ConnectTimeoutSeconds));
-            try { await ws.ConnectAsync(_wsUri, timeout.Token); }
-            catch (WebSocketException ex) when (ex.Message.Contains("403") || ex.Message.Contains("401"))
-            {
-                ws.Dispose();
-                throw new BridgeException("DEVICE_TOKEN_REJECTED", "The cloud rejected this device's credentials (revoked or replaced). Create a new pairing code and re-pair.");
-            }
-            catch { ws.Dispose(); throw; }
+            var ws = await ConnectWebSocketAsync(creds.DeviceToken, ct);
             _ws = ws;
             var receiveCancellation = new CancellationTokenSource();
             _recvCts = receiveCancellation;
@@ -416,6 +407,47 @@ public sealed class WebSocketCloudTransport : ICloudTransport, IJobSignal, IDisp
             return ws;
         }
         finally { _connectLock.Release(); }
+    }
+
+    private async Task<ClientWebSocket> ConnectWebSocketAsync(string deviceToken, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var ws = new ClientWebSocket();
+            ws.Options.SetRequestHeader("Authorization", "Bearer " + deviceToken);
+            ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(_opt.ConnectTimeoutSeconds));
+            try
+            {
+                await ws.ConnectAsync(_wsUri, timeout.Token);
+                return ws;
+            }
+            catch (WebSocketException ex) when (ex.Message.Contains("403") || ex.Message.Contains("401"))
+            {
+                ws.Dispose();
+                throw new BridgeException("DEVICE_TOKEN_REJECTED", "The cloud rejected this device's credentials (revoked or replaced). Create a new pairing code and re-pair.");
+            }
+            catch (WebSocketException)
+            {
+                ws.Dispose();
+                if (attempt >= MaxInitialConnectAttempts) throw;
+                _log?.Invoke($"Cloud connection attempt {attempt} failed; retrying.");
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), ct);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                ws.Dispose();
+                if (attempt >= MaxInitialConnectAttempts) throw;
+                _log?.Invoke($"Cloud connection attempt {attempt} timed out; retrying.");
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), ct);
+            }
+            catch
+            {
+                ws.Dispose();
+                throw;
+            }
+        }
     }
 
     private void Teardown()

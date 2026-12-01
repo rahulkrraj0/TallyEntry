@@ -580,6 +580,26 @@ ConnectorAgent MakeAgent(Env e, FakeCloud cloud, string credFile, string keyFile
 await T("One-time pairing: credentials stored encrypted; code cannot be reused", async () => { using var e = new Env(); var cloud = new FakeCloud { Codes = { "PAIR-123" } }; var cf = P("cred.bin"); var ag = MakeAgent(e, cloud, cf, P("key.bin")); var c = await ag.EnsurePairedAsync("PAIR-123", ct); Eq(c.ConnectorId, "conn-001", "id"); Is(!System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(cf)).Contains("SECRET-DEVICE-TOKEN"), "token stored in plaintext!"); var c2 = await ag.EnsurePairedAsync(null, ct); Eq(c2.DeviceToken, c.DeviceToken, "reload"); var ag2 = MakeAgent(e, cloud, P("cred2.bin"), P("key2.bin")); await Throws<BridgeException>(() => ag2.EnsurePairedAsync("PAIR-123", ct), "PAIRING_CODE_INVALID"); });
 await T("Unpaired connector refuses to run without a pairing code", async () => { using var e = new Env(); var ag = MakeAgent(e, new FakeCloud(), P("cred3.bin"), P("key3.bin")); await Throws<BridgeException>(() => ag.EnsurePairedAsync(null, ct), "NOT_PAIRED"); });
 await T("Heartbeat matches blueprint shape incl. unreachable host + metrics", async () => { using var e = new Env(); var dead = new TallyEndpoint("127.0.0.1", FreePort()); var cloud = new FakeCloud { Codes = { "H1" } }; var ag = MakeAgent(e, cloud, P("cred4.bin"), P("key4.bin"), [dead]); var envx = new Env(extraApproved: [dead]); await ag.EnsurePairedAsync("H1", ct); var agent = new ConnectorAgent(new ConnectorConfig("PC", [e.Ep, dead], [new(Env.Co.Guid, "Demo Co", e.Ep)]), cloud, new DeviceCredentialStore(P("cred4.bin"), new AesGcmProtector(P("key4.bin"))), new AdapterFactory(new TallyHttpClient(new TrustPolicy([e.Ep, dead]), TimeSpan.FromSeconds(3), 1 << 20, TimeSpan.FromSeconds(2))), e.Proc, e.Store); var hb = await agent.SendHeartbeatAsync(ct); envx.Dispose(); Eq(hb.ConnectorId, "conn-001", "id"); Eq(hb.TallyInstances.Count, 2, "instances"); Is(hb.TallyInstances[0].Reachable && hb.TallyInstances[0].Version == "TallyPrime 6.0", "live instance"); Is(!hb.TallyInstances[1].Reachable, "dead instance"); Is(hb.ActiveCompanies.Any(c => c.CompanyGuid == "guid-demo"), "companies"); var json = JsonSerializer.Serialize(hb); Is(json.Contains("\"connector_id\"") && json.Contains("\"active_companies\"") && json.Contains("\"pending_jobs\""), "json shape"); });
+await T("Heartbeat reuses Tally discovery between refreshes", async () =>
+{
+    using var e = new Env();
+    var cloud = new FakeCloud { Codes = { "CACHE" } };
+    var clock = new FakeClock();
+    var credentials = new DeviceCredentialStore(P("heartbeat-cache.cred"), new AesGcmProtector(P("heartbeat-cache.key")));
+    var agent = new ConnectorAgent(
+        new ConnectorConfig("PC", [e.Ep], [new(Env.Co.Guid, Env.Co.Name, e.Ep)]),
+        cloud, credentials, e.Factory, e.Proc, e.Store, timeProvider: clock);
+    await agent.EnsurePairedAsync("CACHE", ct);
+
+    await agent.SendHeartbeatAsync(ct);
+    var firstProbeRequestCount = e.Mock.TotalRequests;
+    await agent.SendHeartbeatAsync(ct);
+    Eq(e.Mock.TotalRequests, firstProbeRequestCount, "discovery request during cache lifetime");
+
+    clock.Advance(TimeSpan.FromMinutes(5));
+    await agent.SendHeartbeatAsync(ct);
+    Eq(e.Mock.TotalRequests, firstProbeRequestCount + 1, "discovery request after cache expiration");
+});
 await T("Agent: cloud job -> accepted + completed events, voucher in Tally; host fields from cloud are ignored", async () => { using var e = new Env(); var cloud = new FakeCloud(); var ag = MakeAgent(e, cloud, P("c5.bin"), P("k5.bin")); var raw = """{"id":"j1","idempotency_key":"agent-1","operation":"CreateVoucher","company_guid":"guid-demo","tally_host":"10.9.9.9","tally_port":9000,"voucher":{"VoucherType":"Sales","Date":"2026-11-17","Reference":"WEB-0070","Narration":"x","Lines":[{"Ledger":"ABC Traders","Amount":1180.00,"IsDebit":true},{"Ledger":"Sales Account","Amount":1000.00,"IsDebit":false},{"Ledger":"Output GST","Amount":180.00,"IsDebit":false}]}}"""; cloud.Jobs.Enqueue(JsonSerializer.Deserialize<JobEnvelope>(raw, jsonOpt)!); Eq(await ag.RunOnceAsync(ct), 1, "jobs"); Eq(cloud.Events.Select(x => x.Event).ToArray().Length, 2, "events"); Eq(cloud.Events[0].Event, "job.accepted", "first"); Eq(cloud.Events[1].Event, "job.completed", "second"); Eq(e.Mock.VoucherCount("Demo Co"), 1, "voucher"); });
 await T("Agent: job for a company not assigned to this connector -> failed event", async () => { using var e = new Env(); var cloud = new FakeCloud(); var ag = MakeAgent(e, cloud, P("c6.bin"), P("k6.bin")); cloud.Jobs.Enqueue(new("j2", "agent-2", JobOperation.CreateVoucher, "guid-not-mine", null, Env.Sales("X"))); await ag.RunOnceAsync(ct); Eq(cloud.Events.Last().ErrorCode, "COMPANY_NOT_ASSIGNED", "code"); Eq(e.Mock.TotalRequests, 0, "traffic"); });
 await T("Agent: cloud re-delivers same job twice -> one voucher, both reported", async () => { using var e = new Env(); var cloud = new FakeCloud(); var ag = MakeAgent(e, cloud, P("c7.bin"), P("k7.bin")); var env1 = new JobEnvelope("j3", "agent-3", JobOperation.CreateVoucher, Env.Co.Guid, null, Env.Sales("WEB-0071")); cloud.Jobs.Enqueue(env1); cloud.Jobs.Enqueue(env1); await ag.RunOnceAsync(ct); Eq(e.Mock.VoucherCount("Demo Co"), 1, "vouchers"); Eq(cloud.Events.Count(x => x.Event == "job.completed"), 2, "completions"); });
@@ -835,6 +855,48 @@ await T("Cloud transport reconnects after its receive loop closes", async () =>
     await transport.PollJobsAsync(ct);
     await server.WaitAsync(TimeSpan.FromSeconds(5), ct);
     Eq(Volatile.Read(ref accepted), 3, "two successive cloud connections were accepted");
+});
+
+await T("Cloud transport retries transient WebSocket handshake failures", async () =>
+{
+    using var e = new Env();
+    var port = H.FreePort();
+    using var listener = new HttpListener();
+    listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+    listener.Start();
+    var attempts = 0;
+    var server = Task.Run(async () =>
+    {
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            var context = await listener.GetContextAsync();
+            Interlocked.Increment(ref attempts);
+            if (attempt == 1)
+            {
+                context.Response.StatusCode = 503;
+                context.Response.Close();
+                continue;
+            }
+
+            var socket = (await context.AcceptWebSocketAsync(null)).WebSocket;
+            var buffer = new byte[4096];
+            await socket.ReceiveAsync(buffer, CancellationToken.None);
+            await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
+            socket.Dispose();
+        }
+    });
+    var creds = new DeviceCredentialStore(P("cloud-first-retry.cred"), new AesGcmProtector(P("cloud-first-retry.key")));
+    creds.Save(new DeviceCredentials("connector", "device-token"));
+    using var transport = new WebSocketCloudTransport(
+        new CloudTransportOptions { BaseUrl = new Uri($"http://127.0.0.1:{port}/"), ConnectTimeoutSeconds = 3 },
+        creds,
+        new BridgeQueries(new ConnectorConfig("PC", [e.Ep], []), e.Factory, e.Policy),
+        "PC",
+        "1");
+
+    await transport.PollJobsAsync(ct);
+    await server.WaitAsync(TimeSpan.FromSeconds(5), ct);
+    Eq(Volatile.Read(ref attempts), 2, "one failed and one successful WebSocket handshake");
 });
 
 
