@@ -23,6 +23,12 @@ def generate_device_token() -> str:
     return secrets.token_urlsafe(48)
 
 
+def generate_referral_code() -> str:
+    """Generate a six-character, case-insensitive referral code."""
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    return "".join(secrets.choice(alphabet) for _ in range(6))
+
+
 def hash_device_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 

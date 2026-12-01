@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import re
 import uuid
 
 from tests.conftest import uid
@@ -6,6 +7,7 @@ from tests.conftest import uid
 def test_signup_accepts_optional_referral_code(api):
     org_id = api.get("/auth/me").json()["organization"]["id"]
     referral_code = api.get("/billing").json()["referral_code"]
+    assert re.fullmatch(r"[A-Z0-9]{6}", referral_code)
 
     import httpx
 
@@ -25,6 +27,7 @@ def test_signup_accepts_optional_referral_code(api):
         assert response.json()["user"]["contact_phone"] == "9876543210"
         billing = referred.get("/billing")
         assert billing.status_code == 200
+        assert re.fullmatch(r"[A-Z0-9]{6}", billing.json()["referral_code"])
         assert billing.json()["status"] == "trial_pending"
         assert billing.json()["trial_days"] == 5
         assert billing.json()["starts_at"] is None
@@ -238,7 +241,7 @@ def test_invalid_referral_code_is_rejected(api):
                 "email": f"invalid-referral-{uuid.uuid4().hex[:8]}@example.com",
                 "contact_phone": "9876543210",
                 "password": "Valid-Passw0rd",
-                "referral_code": "NOTAREALCODE",
+                "referral_code": "ZZZZZZ",
             },
         )
     assert response.status_code == 422

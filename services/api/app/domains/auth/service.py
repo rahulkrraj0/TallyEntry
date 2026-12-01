@@ -1,5 +1,4 @@
 import uuid
-import secrets
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -7,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.security import generate_referral_code
 from app.domains.auth import totp
 from app.domains.auth.mfa_crypto import decrypt_secret, encrypt_secret
 from app.domains.auth.models import (
@@ -124,7 +124,7 @@ async def register(
         member,
         OrganizationSubscription(
             organization_id=org.id,
-            referral_code=secrets.token_hex(6).upper(),
+            referral_code=generate_referral_code(),
             referred_by_organization_id=referred_by.organization_id if referred_by else None,
             status="trial_pending",
         ),

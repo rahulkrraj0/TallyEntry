@@ -58,8 +58,8 @@ export function RegisterForm() {
         <FormField id="contact_phone" label="Mobile number" error={errors.contact_phone?.message} hint="Required. Include country code if needed.">
           <Input id="contact_phone" type="tel" autoComplete="tel" aria-invalid={!!errors.contact_phone} {...register("contact_phone")} />
         </FormField>
-        <FormField id="referral_code" label="Referral code (optional)" error={errors.referral_code?.message} hint="Enter a code from another TallyEntry organization.">
-          <Input id="referral_code" autoComplete="off" aria-invalid={!!errors.referral_code} {...register("referral_code")} />
+        <FormField id="referral_code" label="Referral code (optional)" error={errors.referral_code?.message} hint="Enter the 6-character code from another TallyEntry organization.">
+          <Input id="referral_code" autoComplete="off" maxLength={6} placeholder="ABC123" aria-invalid={!!errors.referral_code} {...register("referral_code")} />
         </FormField>
         <FormField id="password" label="Password" error={errors.password?.message} hint="At least 10 characters with upper and lower case letters and a number.">
           <Input id="password" type="password" autoComplete="new-password" aria-invalid={!!errors.password} {...register("password")} />

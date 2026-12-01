@@ -28,7 +28,7 @@ class RegisterRequest(BaseModel):
     email: str
     contact_phone: str = Field(min_length=10, max_length=20)
     password: str
-    referral_code: str | None = Field(default=None, min_length=4, max_length=24)
+    referral_code: str | None = Field(default=None, min_length=6, max_length=6, pattern=r"^[A-Za-z0-9]{6}$")
 
     _email = field_validator("email")(_clean_email)
     _password = field_validator("password")(_check_password)

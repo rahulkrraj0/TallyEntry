@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.database import get_session
 from app.core.dependencies import get_current_user
-from app.core.security import CurrentUser
+from app.core.security import CurrentUser, generate_referral_code
 from app.domains.auth.models import Organization, OrganizationMember, User
 from app.domains.auth.sessions import revoke_all_for_user
 from app.domains.billing.models import (
@@ -120,7 +120,7 @@ async def _get_or_create_subscription(
     # Existing organizations keep their current access when billing is introduced.
     account = OrganizationSubscription(
         organization_id=organization_id,
-        referral_code=uuid.uuid4().hex[:12].upper(),
+        referral_code=generate_referral_code(),
         status="legacy",
     )
     session.add(account)

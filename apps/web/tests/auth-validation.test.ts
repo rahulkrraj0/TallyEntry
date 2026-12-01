@@ -37,8 +37,10 @@ describe("form schemas", () => {
 
   it("accepts an optional referral code and trims it", () => {
     assert.equal(registerSchema.parse({ ...good }).referral_code, undefined);
-    assert.equal(registerSchema.parse({ ...good, referral_code: "  abcd1234 " }).referral_code, "abcd1234");
-    assert.equal(registerSchema.safeParse({ ...good, referral_code: "x".repeat(25) }).success, false);
+    assert.equal(registerSchema.parse({ ...good, referral_code: "  ab12Cd " }).referral_code, "ab12Cd");
+    for (const invalid of ["abc12", "abcdefg", "ab-123", "ÄBC123"]) {
+      assert.equal(registerSchema.safeParse({ ...good, referral_code: invalid }).success, false, invalid);
+    }
   });
 
   it("register rejects mismatched confirmation on the confirm field", () => {
@@ -83,6 +85,10 @@ describe("safeNextPath", () => {
   it("never sends the user back to an auth page", () => {
     assert.equal(safeNextPath("/login"), "/dashboard");
     assert.equal(safeNextPath("/reset-password?token=x"), "/dashboard");
+  });
+
+  it("uses the dashboard after sign-in when no return destination is set", () => {
+    assert.equal(safeNextPath(null), "/dashboard");
   });
 });
 
