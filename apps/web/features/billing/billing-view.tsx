@@ -141,7 +141,7 @@ export function BillingView() {
               {owner && current.referral_code ? (
                 <>
                   <div className="flex flex-wrap items-center gap-2">
-                    <code className="rounded border bg-muted px-3 py-2 font-mono text-sm">{current.referral_code}</code>
+                    <code className="rounded-lg border bg-muted px-5 py-3 font-mono text-2xl font-extrabold tracking-[0.2em] sm:text-3xl">{current.referral_code}</code>
                     <Button type="button" variant="outline" size="sm" onClick={() => void copyReferral()}><Copy /> {copied ? "Copied" : "Copy code"}</Button>
                   </div>
                   <p className="text-sm">Available payout balance: <strong>₹{(current.referral_balance_paise / 100).toFixed(2)}</strong></p>
@@ -169,7 +169,7 @@ export function BillingView() {
                       {payout.isPending ? "Saving…" : "Save payout details"}
                     </Button>
                   </div>
-                  <p className="text-xs text-muted-foreground">Rewards are credited after the referred organization&apos;s renewal is manually verified and approved. The first activation does not earn a renewal reward. Reward payout is handled manually by the administrator.</p>
+                  <p className="text-xs text-muted-foreground">Rewards are credited after the referred organization&apos;s renewal is manually verified and approved. Reward payout is handled manually by the administrator.</p>
                 </>
               ) : (
                 <p className="text-sm text-muted-foreground">The organization owner can see and share the referral code.</p>
