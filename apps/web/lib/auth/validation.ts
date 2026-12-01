@@ -39,7 +39,12 @@ export const registerSchema = z
       const digits = value.replace(/\D/g, "");
       return digits.length >= 10 && digits.length <= 15;
     }, "Enter a valid mobile number with 10 to 15 digits"),
-    referral_code: z.string().trim().regex(/^[A-Za-z0-9]{6}$/, "Enter a 6-character letters-and-numbers referral code").optional(),
+    referral_code: z
+      .string()
+      .trim()
+      .optional()
+      .transform((value) => value || undefined)
+      .refine((value) => value === undefined || /^[A-Za-z0-9]{6}$/.test(value), "Enter a 6-character letters-and-numbers referral code"),
     password: newPassword,
     confirm_password: z.string(),
   })

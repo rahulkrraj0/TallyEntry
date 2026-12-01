@@ -37,6 +37,8 @@ describe("form schemas", () => {
 
   it("accepts an optional referral code and trims it", () => {
     assert.equal(registerSchema.parse({ ...good }).referral_code, undefined);
+    assert.equal(registerSchema.parse({ ...good, referral_code: "" }).referral_code, undefined);
+    assert.equal(registerSchema.parse({ ...good, referral_code: "   " }).referral_code, undefined);
     assert.equal(registerSchema.parse({ ...good, referral_code: "  ab12Cd " }).referral_code, "ab12Cd");
     for (const invalid of ["abc12", "abcdefg", "ab-123", "ÄBC123"]) {
       assert.equal(registerSchema.safeParse({ ...good, referral_code: invalid }).success, false, invalid);
