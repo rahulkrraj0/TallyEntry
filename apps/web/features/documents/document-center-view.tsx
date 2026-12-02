@@ -223,6 +223,7 @@ export function DocumentCenterView({ path }: { path: string }) {
       />
       {selectedDocument && (selectedDocument.kind === "xml" || selectedDocument.kind === "excel" || isPdfImport(selectedDocument)) ? (
         <ImportPreviewPanel
+          key={selectedDocument.id}
           companyId={companyId}
           document={selectedDocument}
           onClose={() => setSelectedDocument(null)}
@@ -244,23 +245,30 @@ export function VoucherImportSection({
   compact?: boolean;
 }) {
   const [selectedDocument, setSelectedDocument] = useState<DocumentRecord | null>(null);
+  const pdfVoucherType = voucherType === "sales" ? "Sales" : voucherType === "purchase" ? "Purchase" : undefined;
+  const acceptsInvoicePdf = pdfVoucherType !== undefined;
+  const acceptedFiles = acceptsInvoicePdf ? ".xlsx,.pdf" : ".xlsx";
 
   return (
     <div className="space-y-4">
       <UploadForm
         companyId={companyId}
-        kind="excel"
-        extension="xlsx"
+        kind={acceptsInvoicePdf ? undefined : "excel"}
+        extension={acceptsInvoicePdf ? undefined : "xlsx"}
+        fileAccept={acceptedFiles}
         path="/documents/excel-import"
-        title={`Upload ${title.toLowerCase()} from Excel`}
+        title={`Upload ${title.toLowerCase()} from ${acceptsInvoicePdf ? "Excel or PDF" : "Excel"}`}
         voucherType={voucherType}
+        pdfVoucherType={pdfVoucherType}
         compact={compact}
         onUploaded={setSelectedDocument}
       />
       {selectedDocument ? (
         <ImportPreviewPanel
+          key={selectedDocument.id}
           companyId={companyId}
           document={selectedDocument}
+          defaultPdfVoucherType={pdfVoucherType}
           onClose={() => setSelectedDocument(null)}
         />
       ) : null}
@@ -275,6 +283,8 @@ function UploadForm({
   path,
   title,
   voucherType,
+  pdfVoucherType,
+  fileAccept,
   compact = false,
   onUploaded,
 }: {
@@ -284,6 +294,8 @@ function UploadForm({
   path: string;
   title?: string;
   voucherType?: "journal" | "sales" | "purchase" | "credit-note" | "debit-note";
+  pdfVoucherType?: "Sales" | "Purchase";
+  fileAccept?: string;
   compact?: boolean;
   onUploaded: (document: DocumentRecord) => void;
 }) {
@@ -294,7 +306,7 @@ function UploadForm({
   const [inputKey, setInputKey] = useState(0);
   const canUpload = hasUploadAccess(billing.data?.status, billing.data?.expires_at);
 
-  const accept = kind === "pdf"
+  const accept = fileAccept ?? (kind === "pdf"
     ? ".pdf"
     : kind === "xml"
       ? ".xml"
@@ -306,7 +318,7 @@ function UploadForm({
             ? ".xlsx,.csv"
           : kind === "invoice"
             ? ".pdf,.png,.jpg,.jpeg"
-            : ".pdf,.png,.jpg,.jpeg,.xml,.xlsx,.csv";
+            : ".pdf,.png,.jpg,.jpeg,.xml,.xlsx,.csv");
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -336,10 +348,16 @@ function UploadForm({
                   ? "Upload an import file"
                   : "Upload a document")}
         </CardTitle>
-        {path === "/documents/scanner" || kind === "pdf" ? (
-          <CardDescription>Text-based PDF invoices can be previewed and imported. Scanned PDFs and images can be stored, but OCR is not supported.</CardDescription>
-        ) : kind === "xml" || kind === "excel" ? (
-          <CardDescription>Review the parsed vouchers before posting. Invalid vouchers are never posted.</CardDescription>
+        {path === "/documents/scanner" ? (
+          <CardDescription>Upload a selectable-text sales or purchase invoice PDF, including GST invoices, to preview its voucher. Scanned PDFs and images can be stored but are not OCR-processed. GST returns/GSTR files are not supported here.</CardDescription>
+        ) : kind === "pdf" ? (
+          <CardDescription>Store PDFs privately. Selectable-text invoice PDFs can be previewed and imported; scanned PDFs and images are not OCR-processed.</CardDescription>
+        ) : kind === "xml" || (kind === "excel" && extension !== "csv") ? (
+          <CardDescription>
+            {kind === "xml" ? "Upload Tally-exported voucher XML (not GST return/GSTR XML)." : "Upload a Tally voucher workbook and review the parsed vouchers before posting. Invalid vouchers are never posted."}
+          </CardDescription>
+        ) : extension === "csv" ? (
+          <CardDescription>Upload CSV voucher rows, review the parsed vouchers, then confirm before posting. This is not for bank statements or GST return files.</CardDescription>
         ) : (
           <CardDescription>Files are stored privately for this company and can be downloaded or removed later.</CardDescription>
         )}
@@ -352,7 +370,9 @@ function UploadForm({
           </p>
         ) : (
           <p className="text-xs text-muted-foreground">
-            Upload and review vouchers from Excel. Files are deleted after 24 hours.
+            {fileAccept?.includes(".pdf")
+              ? "Upload Excel vouchers or selectable-text invoice PDFs. Scanned PDFs need OCR before import. Files are deleted after 24 hours."
+              : "Upload and review vouchers from Excel. Files are deleted after 24 hours."}
           </p>
         )}
         {billing.isError ? (
@@ -375,11 +395,13 @@ function UploadForm({
           ) : voucherType ? (
             <TemplateDownloadMenu section="vouchers" voucherType={voucherType} />
           ) : null}
-          {kind === "excel" || kind === "invoice" || path === "/documents/pdf" ? (
+          {kind === "excel" || kind === "invoice" || path === "/documents/pdf" || pdfVoucherType ? (
             <ImportTemplateEditor
               companyId={companyId}
               kind="invoice"
-              fileAccept={kind === "invoice" || path === "/documents/pdf" ? ".pdf" : ".csv,.xlsx"}
+              fileAccept={fileAccept?.includes(".pdf")
+                ? fileAccept
+                : kind === "invoice" || path === "/documents/pdf" ? ".pdf" : ".csv,.xlsx"}
             />
           ) : null}
         </form>
@@ -646,17 +668,19 @@ function DocumentMetadataDialog({
 function ImportPreviewPanel({
   companyId,
   document,
+  defaultPdfVoucherType,
   onClose,
 }: {
   companyId: string;
   document: DocumentRecord;
+  defaultPdfVoucherType?: "Sales" | "Purchase";
   onClose: () => void;
 }) {
   const [checkTally, setCheckTally] = useState(false);
   const [sourceCompanyGstin, setSourceCompanyGstin] = useState("");
   const [targetCompanyId, setTargetCompanyId] = useState("");
   const [salesPartyLedger, setSalesPartyLedger] = useState("");
-  const [pdfVoucherType, setPdfVoucherType] = useState("");
+  const [pdfVoucherType, setPdfVoucherType] = useState(defaultPdfVoucherType ?? "");
   const [templateId, setTemplateId] = useState("");
   const templates = useImportTemplates(companyId, "invoice");
   const fileFormat = /\.pdf$/i.test(document.filename) ? "pdf" : "spreadsheet";
