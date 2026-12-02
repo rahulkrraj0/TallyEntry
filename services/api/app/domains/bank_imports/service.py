@@ -850,6 +850,48 @@ async def update_transactions(
     return len(txns)
 
 
+async def auto_assign_ledgers(
+    session: AsyncSession,
+    ctx: CompanyContext,
+    import_id: uuid.UUID,
+    assignments: list[tuple[uuid.UUID, str]],
+) -> int:
+    imp = await get_import(session, ctx, import_id)
+    _ensure_editable(imp)
+    assignment_by_id = dict(assignments)
+    if len(assignment_by_id) != len(assignments):
+        raise BankImportError(422, "Each transaction may only be assigned once per request.")
+
+    txns = await _load_txns(session, imp.id)
+    txns_by_id = {txn.id: txn for txn in txns}
+    if any(transaction_id not in txns_by_id for transaction_id in assignment_by_id):
+        raise BankImportError(404, "One or more transactions were not found in this import.")
+    jobs = await _job_states(
+        session,
+        [txns_by_id[transaction_id].job_id for transaction_id in assignment_by_id if txns_by_id[transaction_id].job_id],
+    )
+    updated = 0
+    bank_ledger = (imp.bank_ledger_name or "").strip().casefold()
+    for transaction_id, ledger_name in assignment_by_id.items():
+        txn = txns_by_id[transaction_id]
+        target_ledger = ledger_name.strip()
+        if (
+            txn.review_status == "SKIPPED"
+            or txn.ledger_name.strip().casefold() != "suspense"
+            or _locked(txn, jobs)
+            or not target_ledger
+            or target_ledger.casefold() in {"suspense", bank_ledger}
+        ):
+            continue
+        if target_ledger.casefold() != txn.ledger_name.strip().casefold():
+            txn.ledger_name = target_ledger
+            if txn.review_status == "APPROVED":
+                txn.review_status = "PENDING"
+            updated += 1
+    await session.commit()
+    return updated
+
+
 async def delete_import(session: AsyncSession, ctx: CompanyContext, import_id: uuid.UUID) -> None:
     imp = await get_import(session, ctx, import_id)
     txns = await _load_txns(session, imp.id)

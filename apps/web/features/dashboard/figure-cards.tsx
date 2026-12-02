@@ -5,7 +5,7 @@ const FIGURES = ["Total Sales", "Total Purchases", "Receivables", "Payables", "C
 
 /**
  * The dashboard's summary figures are not yet aggregated from the available report endpoints.
- * Charts use the live reports directly; no accounting values are estimated here.
+ * No accounting values are estimated here.
  */
 export function FigureCards() {
   return (

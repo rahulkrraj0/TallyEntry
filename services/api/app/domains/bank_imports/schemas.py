@@ -104,6 +104,15 @@ class BulkReview(BaseModel):
     ledger_name: str | None = Field(default=None, min_length=1, max_length=255)
 
 
+class LedgerAssignment(BaseModel):
+    transaction_id: uuid.UUID
+    ledger_name: str = Field(min_length=1, max_length=255)
+
+
+class AutoLedgerAssignments(BaseModel):
+    assignments: list[LedgerAssignment] = Field(min_length=1, max_length=5000)
+
+
 class LedgerRuleCreate(BaseModel):
     keyword: str = Field(min_length=2, max_length=100)
     ledger_name: str = Field(min_length=1, max_length=255)

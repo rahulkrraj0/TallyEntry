@@ -4,7 +4,9 @@ import { describe, it } from "node:test";
 import { ApiError } from "../lib/api/errors.ts";
 import {
   approvableIds,
+  autoLedgerAssignments,
   fallbackCounterLedger,
+  groupForLedger,
   groupTransactions,
   isBankLedgerSaved,
   isBusy,
@@ -16,8 +18,10 @@ import {
   shouldAutoAssignSuggestion,
   statementProblems,
   suggestLedgerFromNarration,
+  unavailableServerLedgerSuggestion,
 } from "../features/bank-imports/logic.ts";
 import { importDetailSchema, type Transaction } from "../features/bank-imports/schemas.ts";
+import type { Ledger } from "../features/ledgers/normalize.ts";
 
 const row = (over: Partial<Transaction> = {}): Transaction => ({
   id: "t1", seq: 1, date: "2026-04-01", narration: "UPI", debit: "200.00", credit: "0.00", running_balance: "800.00",
@@ -78,6 +82,24 @@ describe("bank import logic", () => {
     assert.equal(resolveSuggestedLedger("UPI transfer", [], "", "Krishna", true, true), null);
   });
 
+  it("keeps a historical suggestion visible when that ledger is missing from the selected Tally company", () => {
+    assert.equal(unavailableServerLedgerSuggestion("Old Vendor", ["Office Rent"], "", false), "Old Vendor");
+    assert.equal(unavailableServerLedgerSuggestion("Office Rent", ["Office Rent"], "", false), null);
+    assert.equal(unavailableServerLedgerSuggestion("HDFC Bank", [], "HDFC Bank", false), null);
+    assert.equal(unavailableServerLedgerSuggestion("Suspense", [], "", false), null);
+    assert.equal(unavailableServerLedgerSuggestion("Old Vendor", [], "", true), null);
+  });
+
+  it("looks up the selected Tally ledger group and updates it with the ledger selection", () => {
+    const ledgers: Pick<Ledger, "name" | "parentGroup">[] = [
+      { name: "PHONEPEL", parentGroup: "Indirect Expenses" },
+      { name: "Shailendra", parentGroup: "Sundry Creditors" },
+    ];
+    assert.equal(groupForLedger(ledgers, " phonepel "), "Indirect Expenses");
+    assert.equal(groupForLedger(ledgers, "Shailendra"), "Sundry Creditors");
+    assert.equal(groupForLedger(ledgers, "Unknown"), null);
+  });
+
   it("parses the API shape and keeps money as strings", () => {
     const d = detail([row()]);
     assert.equal(d.transactions[0]!.debit, "200.00");
@@ -101,6 +123,29 @@ describe("bank import logic", () => {
     assert.equal(shouldAutoAssignSuggestion(locked, "Suspense", "Krishna"), false);
     assert.equal(shouldAutoAssignSuggestion(pending, "Office Rent", "Krishna"), false);
     assert.equal(shouldAutoAssignSuggestion(pending, "Suspense", null), false);
+  });
+
+  it("builds one auto-assignment batch from safe, resolvable Suspense suggestions", () => {
+    const assignments = autoLedgerAssignments(
+      [
+        row({ id: "pending", suggested_ledger_name: "Krishna" }),
+        row({ id: "approved", review_status: "APPROVED", suggested_ledger_name: "Office Rent" }),
+        row({ id: "skipped", review_status: "SKIPPED", suggested_ledger_name: "Krishna" }),
+        row({ id: "locked", posting: { status: "SENT" }, suggested_ledger_name: "Krishna" }),
+        row({ id: "conflicted", rule_conflict: true, suggested_ledger_name: "Krishna" }),
+        row({ id: "already-assigned", ledger_name: "Office Rent", suggested_ledger_name: "Krishna" }),
+        row({ id: "unknown-ledger", suggested_ledger_name: "Unavailable" }),
+        row({ id: "no-suggestion", suggested_ledger_name: null }),
+      ],
+      ["Krishna", "Office Rent"],
+      "HDFC Bank",
+      false,
+    );
+
+    assert.deepEqual(assignments, [
+      { transaction_id: "pending", ledger_name: "Krishna" },
+      { transaction_id: "approved", ledger_name: "Office Rent" },
+    ]);
   });
 
   it("polls while extracting or while any voucher is in flight, and stops once everything is settled", () => {
@@ -148,6 +193,17 @@ describe("bank import logic", () => {
       5,
       "each transaction should appear in exactly one group",
     );
+  });
+
+  it("moves an optimistically reassigned row out of the Suspense group", () => {
+    const transactions = detail([
+      row({ id: "suspense", ledger_name: "Suspense" }),
+    ]).transactions;
+
+    const groups = groupTransactions(transactions, { suspense: "Office Expenses" });
+
+    assert.deepEqual(groups.suspense, []);
+    assert.deepEqual(groups.review.map((transaction) => transaction.id), ["suspense"]);
   });
 
   it("requires the selected bank ledger to be saved before posting", () => {

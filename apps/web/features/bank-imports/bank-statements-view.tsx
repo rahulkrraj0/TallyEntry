@@ -16,6 +16,7 @@ import { useActiveCompany } from "@/features/companies/company-selector";
 import { useBilling } from "@/features/billing/api";
 import { hasUploadAccess } from "@/features/billing/plan-access";
 import { useCreateLedger, useLedgerGroups, useLedgers } from "@/features/ledgers/api";
+import type { Ledger } from "@/features/ledgers/normalize";
 import { describeError } from "@/lib/api/errors";
 import { formatAmount } from "@/lib/utils/amount";
 import { TemplateDownloadMenu } from "@/features/documents/template-download-menu";
@@ -23,6 +24,7 @@ import { ImportTemplateEditor } from "@/features/import-templates/import-templat
 import { useImportTemplates } from "@/features/import-templates/api";
 
 import {
+  useAutoAssignLedgers,
   useBankImport,
   useBankImports,
   useBulkReview,
@@ -37,7 +39,7 @@ import {
   useUpdateTransaction,
   useUploadStatement,
 } from "./api";
-import { approvableIds, fallbackCounterLedger, groupTransactions, isBankLedgerSaved, isLocked, postableCount, postingLabel, problemsFrom, resolveSuggestedLedger, shouldAutoAssignSuggestion, statementProblems } from "./logic";
+import { approvableIds, autoLedgerAssignments, groupForLedger, groupTransactions, isBankLedgerSaved, isLocked, postableCount, postingLabel, problemsFrom, resolveSuggestedLedger, statementProblems, unavailableServerLedgerSuggestion } from "./logic";
 import type { ImportSummary, Transaction } from "./schemas";
 
 const SELECT = "h-9 rounded-md border border-input bg-surface px-3 text-sm";
@@ -111,7 +113,6 @@ function UploadCard({ companyId, onUploaded }: { companyId: string; onUploaded: 
             </select>
           </label>
         ) : null}
-        <ImportTemplateEditor companyId={companyId} kind="bank_statement" />
         <label className="text-sm">
           <span className="mb-1 block text-xs text-muted-foreground">Statement (PDF, image, CSV, or Excel)</span>
           <input
@@ -164,6 +165,7 @@ function UploadCard({ companyId, onUploaded }: { companyId: string; onUploaded: 
           <FileUp /> {upload.isPending ? "Uploading…" : "Upload"}
         </Button>
         <TemplateDownloadMenu section="bank-statements" />
+        <ImportTemplateEditor companyId={companyId} kind="bank_statement" />
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
         CSV and Excel (.xlsx) files can include Date, Description/Narration, and Debit/Credit columns, Amount and Type columns, or
@@ -230,8 +232,7 @@ function ImportList({ companyId, selected, onSelect }: { companyId: string; sele
 function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: string; importId: string; onDeleted: () => void }) {
   const detail = useBankImport(companyId, importId);
   const ledgers = useLedgers(companyId);
-  const [ledgerGroupsRequested, setLedgerGroupsRequested] = useState(false);
-  const ledgerGroups = useLedgerGroups(ledgerGroupsRequested ? companyId : null);
+  const autoAssign = useAutoAssignLedgers(companyId, importId);
   const createLedger = useCreateLedger(companyId);
   const setBank = useSetBankLedger(companyId, importId);
   const createBankLedger = useCreateBankLedger(companyId, importId);
@@ -248,11 +249,51 @@ function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: stri
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [ruleKeyword, setRuleKeyword] = useState("");
   const [ruleLedger, setRuleLedger] = useState("");
+  const [ledgerOverrides, setLedgerOverrides] = useState<Record<string, string>>({});
+  const autoAssignedIds = useRef(new Set<string>());
+  const [autoAssignRetry, setAutoAssignRetry] = useState(0);
+
+  useEffect(() => {
+    setLedgerOverrides((current) => {
+      const next = { ...current };
+      for (const transaction of detail.data?.transactions ?? []) {
+        if (next[transaction.id] === transaction.ledger_name) delete next[transaction.id];
+      }
+      return next;
+    });
+  }, [detail.data]);
+
+  useEffect(() => {
+    autoAssignedIds.current.clear();
+    setAutoAssignRetry(0);
+    autoAssign.reset();
+  }, [autoAssign.reset, importId]);
+
+  useEffect(() => {
+    const current = detail.data;
+    if (
+      !current ||
+      current.status !== "READY" ||
+      autoAssign.isPending ||
+      autoAssign.isError ||
+      !current.transactions.length
+    ) return;
+    const assignments = autoLedgerAssignments(
+      current.transactions,
+      (ledgers.data?.ledgers ?? []).map((ledger) => ledger.name),
+      bankLedger ?? current.bank_ledger_name ?? "",
+      ledgers.isError,
+    ).filter((assignment) => !autoAssignedIds.current.has(assignment.transaction_id));
+    if (!assignments.length) return;
+    assignments.forEach((assignment) => autoAssignedIds.current.add(assignment.transaction_id));
+    autoAssign.mutate(assignments);
+  }, [autoAssign.isError, autoAssign.isPending, autoAssign.mutate, autoAssignRetry, bankLedger, detail.data, ledgers.data, ledgers.isError]);
 
   if (detail.isPending) return <Skeleton className="h-48" />;
   if (detail.isError) return <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />;
   const d = detail.data;
-  const names = (ledgers.data?.ledgers ?? []).map((l) => l.name);
+  const ledgerRecords = ledgers.data?.ledgers ?? [];
+  const names = ledgerRecords.map((l) => l.name);
   const bankValue = bankLedger ?? d.bank_ledger_name ?? "";
   const accountNumberValue = bankAccountNumber ?? d.bank_account_number ?? "";
   const accountNumberValid = /^\d{6,20}$/.test(accountNumberValue.trim());
@@ -278,7 +319,7 @@ function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: stri
   const problems = problemsFrom(post.error);
   const rowProblems = statementProblems(d, problems, post.isError ? describeError(post.error) : undefined);
   const hasUncertain = d.transactions.some((t) => t.posting.status === "UNCERTAIN");
-  const transactionGroups = groupTransactions(d.transactions);
+  const transactionGroups = groupTransactions(d.transactions, ledgerOverrides);
   const mutationError = [update.error, bulk.error, setBank.error, createBankLedger.error, del.error, saveRule.error, deleteRule.error].find(Boolean);
 
   return (
@@ -325,6 +366,23 @@ function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: stri
             ))}
           </ul>
         </div>
+      ) : null}
+      {autoAssign.isError ? (
+        <p role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
+          Could not automatically assign matched ledgers: {describeError(autoAssign.error)}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              autoAssignedIds.current.clear();
+              autoAssign.reset();
+              setAutoAssignRetry((retry) => retry + 1);
+            }}
+          >
+            Retry matching
+          </Button>
+        </p>
       ) : null}
 
       <div className="flex flex-wrap items-end gap-2">
@@ -396,7 +454,7 @@ function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: stri
         >
           {createBankLedger.isPending ? "Creating…" : "Create bank ledger"}
         </Button>
-        <Button size="sm" variant="outline" disabled={approvable.length === 0 || bulk.isPending} onClick={() => bulk.mutate({ ids: approvable, reviewStatus: "APPROVED" })}>
+        <Button size="sm" variant="outline" disabled={approvable.length === 0 || bulk.isPending || autoAssign.isPending} onClick={() => bulk.mutate({ ids: approvable, reviewStatus: "APPROVED" })}>
           Approve {approvable.length} clean row(s)
         </Button>
       </div>
@@ -431,6 +489,9 @@ function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: stri
       <p className="text-xs text-muted-foreground">
         Ledger suggestions use similar narrations from transactions you previously approved. Applying a suggestion does not approve or post the row.
       </p>
+      {autoAssign.isPending ? (
+        <p role="status" className="text-sm text-muted-foreground">Applying matched ledger assignments before approval…</p>
+      ) : null}
 
       <div className="space-y-3 rounded-md border p-3">
         <div>
@@ -494,13 +555,14 @@ function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: stri
           rows={transactionGroups.review}
           defaultOpen
           ledgers={names}
+          ledgerRecords={ledgerRecords}
           ledgersUnavailable={ledgers.isError}
-          ledgerGroups={ledgerGroups.data?.groups ?? []}
-          ledgerGroupsLoading={ledgerGroups.isPending}
-          ledgerGroupsError={ledgerGroups.isError ? describeError(ledgerGroups.error) : null}
-          onRequestLedgerGroups={() => setLedgerGroupsRequested(true)}
+          companyId={companyId}
           bankLedger={bankValue}
+          autoAssigning={autoAssign.isPending}
           createLedger={createLedger}
+          ledgerOverrides={ledgerOverrides}
+          onLedgerChange={(id, ledgerName) => setLedgerOverrides((current) => ({ ...current, [id]: ledgerName }))}
           onPatch={(id, body) => update.mutate({ id, body })}
         />
         <TransactionGroup
@@ -508,13 +570,14 @@ function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: stri
           rows={transactionGroups.suspense}
           defaultOpen={transactionGroups.suspense.length > 0}
           ledgers={names}
+          ledgerRecords={ledgerRecords}
           ledgersUnavailable={ledgers.isError}
-          ledgerGroups={ledgerGroups.data?.groups ?? []}
-          ledgerGroupsLoading={ledgerGroups.isPending}
-          ledgerGroupsError={ledgerGroups.isError ? describeError(ledgerGroups.error) : null}
-          onRequestLedgerGroups={() => setLedgerGroupsRequested(true)}
+          companyId={companyId}
           bankLedger={bankValue}
+          autoAssigning={autoAssign.isPending}
           createLedger={createLedger}
+          ledgerOverrides={ledgerOverrides}
+          onLedgerChange={(id, ledgerName) => setLedgerOverrides((current) => ({ ...current, [id]: ledgerName }))}
           onPatch={(id, body) => update.mutate({ id, body })}
         />
         <TransactionGroup
@@ -522,39 +585,42 @@ function ImportDetailPanel({ companyId, importId, onDeleted }: { companyId: stri
           rows={transactionGroups.needsChanges}
           defaultOpen={transactionGroups.needsChanges.length > 0}
           ledgers={names}
+          ledgerRecords={ledgerRecords}
           ledgersUnavailable={ledgers.isError}
-          ledgerGroups={ledgerGroups.data?.groups ?? []}
-          ledgerGroupsLoading={ledgerGroups.isPending}
-          ledgerGroupsError={ledgerGroups.isError ? describeError(ledgerGroups.error) : null}
-          onRequestLedgerGroups={() => setLedgerGroupsRequested(true)}
+          companyId={companyId}
           bankLedger={bankValue}
+          autoAssigning={autoAssign.isPending}
           createLedger={createLedger}
+          ledgerOverrides={ledgerOverrides}
+          onLedgerChange={(id, ledgerName) => setLedgerOverrides((current) => ({ ...current, [id]: ledgerName }))}
           onPatch={(id, body) => update.mutate({ id, body })}
         />
         <TransactionGroup
           title="Failed posting"
           rows={transactionGroups.failed}
           ledgers={names}
+          ledgerRecords={ledgerRecords}
           ledgersUnavailable={ledgers.isError}
-          ledgerGroups={ledgerGroups.data?.groups ?? []}
-          ledgerGroupsLoading={ledgerGroups.isPending}
-          ledgerGroupsError={ledgerGroups.isError ? describeError(ledgerGroups.error) : null}
-          onRequestLedgerGroups={() => setLedgerGroupsRequested(true)}
+          companyId={companyId}
           bankLedger={bankValue}
+          autoAssigning={autoAssign.isPending}
           createLedger={createLedger}
+          ledgerOverrides={ledgerOverrides}
+          onLedgerChange={(id, ledgerName) => setLedgerOverrides((current) => ({ ...current, [id]: ledgerName }))}
           onPatch={(id, body) => update.mutate({ id, body })}
         />
         <TransactionGroup
           title="Posted to Tally"
           rows={transactionGroups.posted}
           ledgers={names}
+          ledgerRecords={ledgerRecords}
           ledgersUnavailable={ledgers.isError}
-          ledgerGroups={ledgerGroups.data?.groups ?? []}
-          ledgerGroupsLoading={ledgerGroups.isPending}
-          ledgerGroupsError={ledgerGroups.isError ? describeError(ledgerGroups.error) : null}
-          onRequestLedgerGroups={() => setLedgerGroupsRequested(true)}
+          companyId={companyId}
           bankLedger={bankValue}
+          autoAssigning={autoAssign.isPending}
           createLedger={createLedger}
+          ledgerOverrides={ledgerOverrides}
+          onLedgerChange={(id, ledgerName) => setLedgerOverrides((current) => ({ ...current, [id]: ledgerName }))}
           onPatch={(id, body) => update.mutate({ id, body })}
         />
       </div>
@@ -604,26 +670,28 @@ function TransactionGroup({
   rows,
   defaultOpen = false,
   ledgers,
+  ledgerRecords,
   ledgersUnavailable,
-  ledgerGroups,
-  ledgerGroupsLoading,
-  ledgerGroupsError,
-  onRequestLedgerGroups,
+  companyId,
   bankLedger,
+  autoAssigning,
   createLedger,
+  ledgerOverrides,
+  onLedgerChange,
   onPatch,
 }: {
   title: string;
   rows: Transaction[];
   defaultOpen?: boolean;
   ledgers: string[];
+  ledgerRecords: Ledger[];
   ledgersUnavailable: boolean;
-  ledgerGroups: string[];
-  ledgerGroupsLoading: boolean;
-  ledgerGroupsError: string | null;
-  onRequestLedgerGroups: () => void;
+  companyId: string;
   bankLedger: string;
+  autoAssigning: boolean;
   createLedger: ReturnType<typeof useCreateLedger>;
+  ledgerOverrides: Record<string, string>;
+  onLedgerChange: (id: string, ledgerName: string) => void;
   onPatch: (id: string, body: { ledger_name?: string; review_status?: string }) => void;
 }) {
   if (rows.length === 0 && title !== "Review & post") return null;
@@ -667,12 +735,13 @@ function TransactionGroup({
                   key={t.id}
                   t={t}
                   ledgers={ledgers}
+                  ledgerRecords={ledgerRecords}
                   ledgersUnavailable={ledgersUnavailable}
-                  ledgerGroups={ledgerGroups}
-                  ledgerGroupsLoading={ledgerGroupsLoading}
-                  ledgerGroupsError={ledgerGroupsError}
-                  onRequestLedgerGroups={onRequestLedgerGroups}
+                  companyId={companyId}
                   bankLedger={bankLedger}
+                  autoAssigning={autoAssigning}
+                  ledger={ledgerOverrides[t.id] ?? t.ledger_name}
+                  onLedgerChange={(ledgerName) => onLedgerChange(t.id, ledgerName)}
                   createLedger={createLedger}
                   onPatch={(body) => onPatch(t.id, body)}
                 />
@@ -687,19 +756,21 @@ function TransactionGroup({
   );
 }
 
-function Row({ t, ledgers, ledgersUnavailable, ledgerGroups, ledgerGroupsLoading, ledgerGroupsError, onRequestLedgerGroups, bankLedger, createLedger, onPatch }: {
+function Row({ t, ledgers, ledgerRecords, ledgersUnavailable, companyId, bankLedger, autoAssigning, ledger, onLedgerChange, createLedger, onPatch }: {
   t: Transaction;
   ledgers: string[];
+  ledgerRecords: Ledger[];
   ledgersUnavailable: boolean;
-  ledgerGroups: string[];
-  ledgerGroupsLoading: boolean;
-  ledgerGroupsError: string | null;
-  onRequestLedgerGroups: () => void;
+  companyId: string;
   bankLedger: string;
+  autoAssigning: boolean;
+  ledger: string;
+  onLedgerChange: (ledgerName: string) => void;
   createLedger: ReturnType<typeof useCreateLedger>;
   onPatch: (body: { ledger_name?: string; review_status?: string }) => void;
 }) {
   const [creatingLedger, setCreatingLedger] = useState(false);
+  const ledgerGroups = useLedgerGroups(creatingLedger ? companyId : null);
   const locked = isLocked(t);
   const label = postingLabel(t.posting.status);
   const suggestedLedger = resolveSuggestedLedger(
@@ -710,29 +781,18 @@ function Row({ t, ledgers, ledgersUnavailable, ledgerGroups, ledgerGroupsLoading
     ledgersUnavailable,
     Boolean(t.rule_conflict),
   );
-  const replacementLedger = suggestedLedger ?? fallbackCounterLedger(ledgers, bankLedger);
-  const [ledger, setLedger] = useState(t.ledger_name);
-  const autoAssigned = useRef(false);
+  const unavailableSuggestion = unavailableServerLedgerSuggestion(
+    t.suggested_ledger_name,
+    ledgers,
+    bankLedger,
+    Boolean(t.rule_conflict),
+  );
+  const replacementLedger = suggestedLedger;
+  const selectedLedgerGroup = groupForLedger(ledgerRecords, ledger);
   const lastBankLedgerReplacement = useRef<string | null>(null);
   const [newLedgerName, setNewLedgerName] = useState("");
   const [newLedgerGroup, setNewLedgerGroup] = useState("");
   const [createLedgerNotice, setCreateLedgerNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    setLedger(t.ledger_name);
-  }, [t.ledger_name]);
-
-  useEffect(() => {
-    const autoSuggestion = t.rule_conflict ? null : suggestedLedger;
-    if (
-      autoAssigned.current ||
-      !autoSuggestion ||
-      !shouldAutoAssignSuggestion({ review_status: t.review_status, posting: t.posting }, ledger, autoSuggestion)
-    ) return;
-    autoAssigned.current = true;
-    setLedger(autoSuggestion);
-    onPatch({ ledger_name: autoSuggestion });
-  }, [ledger, onPatch, suggestedLedger, t.posting.status, t.review_status, t.rule_conflict]);
 
   useEffect(() => {
     if (
@@ -745,9 +805,9 @@ function Row({ t, ledgers, ledgersUnavailable, ledgerGroups, ledgerGroupsLoading
     const replacementKey = `${bankLedger.trim().toLocaleLowerCase()}=>${replacementLedger.trim().toLocaleLowerCase()}`;
     if (lastBankLedgerReplacement.current === replacementKey) return;
     lastBankLedgerReplacement.current = replacementKey;
-    setLedger(replacementLedger);
+    onLedgerChange(replacementLedger);
     onPatch({ ledger_name: replacementLedger });
-  }, [bankLedger, ledger, locked, onPatch, replacementLedger, t.review_status]);
+  }, [bankLedger, ledger, locked, onLedgerChange, onPatch, replacementLedger, t.review_status]);
 
   function submitNewLedger(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -761,7 +821,7 @@ function Row({ t, ledgers, ledgersUnavailable, ledgerGroups, ledgerGroupsLoading
       {
         onSuccess: (result) => {
           if (result.status === "SUCCEEDED") {
-            setLedger(name);
+            onLedgerChange(name);
             setCreatingLedger(false);
             setNewLedgerName("");
             onPatch({ ledger_name: name });
@@ -792,27 +852,26 @@ function Row({ t, ledgers, ledgersUnavailable, ledgerGroups, ledgerGroupsLoading
           <select
             aria-label={`Ledger for row ${t.seq}`}
             className={`${SELECT} w-full min-w-0`}
-            value={ledger}
+            value={creatingLedger ? CREATE_LEDGER_OPTION : ledger}
             disabled={locked}
             onChange={(event) => {
               const nextLedger = event.target.value;
               if (nextLedger === CREATE_LEDGER_OPTION) {
                 createLedger.reset();
                 setCreateLedgerNotice(null);
-                onRequestLedgerGroups();
-                setNewLedgerGroup((current) => current || ledgerGroups[0] || "");
+                setNewLedgerGroup((current) => current || ledgerGroups.data?.groups[0] || "");
                 setCreatingLedger(true);
-                setLedger(CREATE_LEDGER_OPTION);
                 return;
               }
               const isBankLedger = nextLedger.trim().toLocaleLowerCase() === bankLedger.trim().toLocaleLowerCase();
               const counterLedger = isBankLedger && suggestedLedger ? suggestedLedger : nextLedger;
               if (isBankLedger && !suggestedLedger) return;
-              setLedger(counterLedger);
+              setCreatingLedger(false);
+              onLedgerChange(counterLedger);
               if (counterLedger && counterLedger !== t.ledger_name) onPatch({ ledger_name: counterLedger });
             }}
           >
-            {ledger && ledger !== CREATE_LEDGER_OPTION && !ledgers.some((name) => name.toLocaleLowerCase() === ledger.toLocaleLowerCase()) ? (
+            {ledger && !ledgers.some((name) => name.toLocaleLowerCase() === ledger.toLocaleLowerCase()) ? (
               <option value={ledger}>{ledger} (not found in Tally)</option>
             ) : null}
             {creatingLedger ? <option value={CREATE_LEDGER_OPTION}>+ Create new ledger…</option> : null}
@@ -827,6 +886,9 @@ function Row({ t, ledgers, ledgersUnavailable, ledgerGroups, ledgerGroupsLoading
             ))}
             {!creatingLedger ? <option value={CREATE_LEDGER_OPTION}>+ Create new ledger…</option> : null}
           </select>
+          {selectedLedgerGroup ? (
+            <p className="text-xs text-muted-foreground" aria-live="polite">Group: {selectedLedgerGroup}</p>
+          ) : null}
           {suggestedLedger && suggestedLedger !== ledger ? (
             <Button
               type="button"
@@ -835,12 +897,23 @@ function Row({ t, ledgers, ledgersUnavailable, ledgerGroups, ledgerGroupsLoading
               className="h-auto max-w-56 justify-start whitespace-normal px-1 py-0.5 text-left text-xs text-primary"
               disabled={locked}
               onClick={() => {
-                setLedger(suggestedLedger);
+                setCreatingLedger(false);
+                onLedgerChange(suggestedLedger);
                 onPatch({ ledger_name: suggestedLedger });
               }}
             >
               Use suggestion: {suggestedLedger} ({t.suggestion_match_count ?? 0} similar)
             </Button>
+          ) : null}
+          {unavailableSuggestion && unavailableSuggestion !== ledger ? (
+            <p className="text-xs text-warning">
+              Suggested from a similar transaction: {unavailableSuggestion}. This ledger is not in the selected Tally company.
+            </p>
+          ) : null}
+          {ledger.trim().toLocaleLowerCase() === "suspense" && !suggestedLedger && !unavailableSuggestion && !t.rule_conflict ? (
+            <p className="text-xs text-muted-foreground">
+              No ledger suggestion found for this narration. Choose a ledger manually or add a narration rule above.
+            </p>
           ) : null}
           {t.rule_conflict ? (
             <span className="block text-xs text-warning">Conflicting narration rules match. Choose the ledger manually.</span>
@@ -860,25 +933,25 @@ function Row({ t, ledgers, ledgersUnavailable, ledgerGroups, ledgerGroupsLoading
                 className={`${SELECT} w-full`}
                 value={newLedgerGroup}
                 onChange={(event) => setNewLedgerGroup(event.target.value)}
-                disabled={createLedger.isPending || ledgerGroupsLoading || Boolean(ledgerGroupsError) || ledgerGroups.length === 0}
+                disabled={createLedger.isPending || ledgerGroups.isPending || ledgerGroups.isError || (ledgerGroups.data?.groups.length ?? 0) === 0}
               >
                 <option value="">Select a Tally group…</option>
-                {ledgerGroups.map((group) => <option key={group} value={group}>{group}</option>)}
+                {(ledgerGroups.data?.groups ?? []).map((group) => <option key={group} value={group}>{group}</option>)}
               </select>
-              {ledgerGroupsError ? <p role="alert" className="text-xs text-destructive">Could not load Tally groups for ledger creation: {ledgerGroupsError}</p> : null}
+              {ledgerGroups.isError ? <p role="alert" className="text-xs text-destructive">Could not load Tally groups for ledger creation: {describeError(ledgerGroups.error)}</p> : null}
               {createLedger.error ? <p role="alert" className="text-xs text-destructive">{describeError(createLedger.error)}</p> : null}
-              {ledgerGroupsLoading ? (
+              {ledgerGroups.isPending ? (
                 <p role="status" className="text-xs text-muted-foreground">Loading Tally groups…</p>
               ) : null}
-              {!ledgerGroupsLoading && !ledgerGroupsError && ledgerGroups.length === 0 ? (
+              {!ledgerGroups.isPending && !ledgerGroups.isError && (ledgerGroups.data?.groups.length ?? 0) === 0 ? (
                 <p role="status" className="text-xs text-warning">No Tally groups are available. Refresh the company data and try again.</p>
               ) : null}
               {createLedgerNotice ? <p role="status" className="text-xs text-warning">{createLedgerNotice}</p> : null}
               <div className="flex gap-2">
                 <Button type="submit" size="sm" disabled={
                   createLedger.isPending ||
-                  ledgerGroupsLoading ||
-                  Boolean(ledgerGroupsError) ||
+                  ledgerGroups.isPending ||
+                  ledgerGroups.isError ||
                   !newLedgerName.trim() ||
                   !newLedgerGroup ||
                   newLedgerName.trim().toLocaleLowerCase() === bankLedger.trim().toLocaleLowerCase()
@@ -887,7 +960,6 @@ function Row({ t, ledgers, ledgersUnavailable, ledgerGroups, ledgerGroupsLoading
                 </Button>
                 <Button type="button" size="sm" variant="outline" disabled={createLedger.isPending} onClick={() => {
                   setCreatingLedger(false);
-                  setLedger(t.ledger_name);
                 }}>
                   Cancel
                 </Button>
@@ -899,7 +971,7 @@ function Row({ t, ledgers, ledgersUnavailable, ledgerGroups, ledgerGroupsLoading
       </td>
       <td className="px-3 py-2">
         <div className="flex flex-col gap-1">
-          <Button size="sm" variant={t.review_status === "APPROVED" ? "default" : "outline"} disabled={locked} onClick={() => onPatch({ review_status: t.review_status === "APPROVED" ? "PENDING" : "APPROVED" })}>
+          <Button size="sm" variant={t.review_status === "APPROVED" ? "default" : "outline"} disabled={locked || autoAssigning} onClick={() => onPatch({ review_status: t.review_status === "APPROVED" ? "PENDING" : "APPROVED" })}>
             {t.review_status === "APPROVED" ? "Approved" : "Approve"}
           </Button>
           <Button size="sm" variant="ghost" disabled={locked} onClick={() => onPatch({ review_status: t.review_status === "SKIPPED" ? "PENDING" : "SKIPPED" })}>

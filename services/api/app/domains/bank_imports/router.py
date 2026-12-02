@@ -17,6 +17,7 @@ from app.domains.bank_imports import engine, service
 from app.domains.bank_imports.schemas import (
     BankInfo,
     BankLedgerCreateResult,
+    AutoLedgerAssignments,
     BulkReview,
     ImportDetail,
     ImportPatch,
@@ -113,6 +114,21 @@ async def bulk_review(import_id: uuid.UUID, data: BulkReview, ctx: CompanyContex
         ctx.session, ctx, import_id, data.transaction_ids, ledger_name=data.ledger_name, review_status=data.review_status
     )
     return await service.import_detail(ctx.session, ctx, import_id)
+
+
+@router.post(BASE + "/{import_id}/transactions/auto-assign-ledgers", status_code=status.HTTP_204_NO_CONTENT)
+async def auto_assign_ledgers(
+    import_id: uuid.UUID,
+    data: AutoLedgerAssignments,
+    ctx: CompanyContext = Depends(get_company_access),
+):
+    await service.auto_assign_ledgers(
+        ctx.session,
+        ctx,
+        import_id,
+        [(assignment.transaction_id, assignment.ledger_name) for assignment in data.assignments],
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(BASE + "/{import_id}/post", response_model=PostResponse, status_code=status.HTTP_202_ACCEPTED)

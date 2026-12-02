@@ -1,6 +1,7 @@
 import { isApiError } from "../../lib/api/errors.ts";
 
 import type { ImportDetail, Transaction } from "./schemas.ts";
+import type { Ledger } from "../ledgers/normalize.ts";
 
 /** Posting states in which a row is being (or has been) handled and must not be edited or posted again. */
 export const LIVE_STATES = ["QUEUED", "SENT", "ACCEPTED", "UNCERTAIN", "SUCCEEDED"] as const;
@@ -21,6 +22,35 @@ export function shouldAutoAssignSuggestion(
     currentLedger.trim().toLocaleLowerCase() === "suspense" &&
     !isLocked(transaction),
   );
+}
+
+export function autoLedgerAssignments(
+  transactions: Transaction[],
+  ledgers: string[],
+  bankLedger: string,
+  ledgersUnavailable: boolean,
+): Array<{ transaction_id: string; ledger_name: string }> {
+  return transactions.flatMap((transaction) => {
+    if (
+      transaction.rule_conflict ||
+      !shouldAutoAssignSuggestion(
+        { review_status: transaction.review_status, posting: transaction.posting },
+        transaction.ledger_name,
+        "candidate",
+      )
+    ) return [];
+    const suggestedLedger = resolveSuggestedLedger(
+      transaction.narration,
+      ledgers,
+      bankLedger,
+      transaction.suggested_ledger_name,
+      ledgersUnavailable,
+      false,
+    );
+    return suggestedLedger
+      ? [{ transaction_id: transaction.id, ledger_name: suggestedLedger }]
+      : [];
+  });
 }
 
 /** Keep polling while extraction runs or vouchers are on their way to Tally. */
@@ -46,7 +76,10 @@ export interface TransactionGroups {
   posted: Transaction[];
 }
 
-export function groupTransactions(transactions: Transaction[]): TransactionGroups {
+export function groupTransactions(
+  transactions: Transaction[],
+  ledgerOverrides: Readonly<Record<string, string>> = {},
+): TransactionGroups {
   const groups: TransactionGroups = {
     review: [],
     suspense: [],
@@ -56,11 +89,12 @@ export function groupTransactions(transactions: Transaction[]): TransactionGroup
   };
 
   for (const transaction of transactions) {
+    const ledgerName = ledgerOverrides[transaction.id] ?? transaction.ledger_name;
     if (transaction.posting.status === "SUCCEEDED") {
       groups.posted.push(transaction);
     } else if (transaction.posting.status === "FAILED") {
       groups.failed.push(transaction);
-    } else if (transaction.ledger_name.trim().toLocaleLowerCase() === "suspense") {
+    } else if (ledgerName.trim().toLocaleLowerCase() === "suspense") {
       groups.suspense.push(transaction);
     } else if (transaction.issues.length > 0) {
       groups.needsChanges.push(transaction);
@@ -153,6 +187,29 @@ export function resolveSuggestedLedger(
     return serverSuggestion;
   }
   return null;
+}
+
+export function unavailableServerLedgerSuggestion(
+  serverSuggestion: string | null | undefined,
+  ledgers: string[],
+  bankLedger: string,
+  ruleConflict: boolean,
+): string | null {
+  const suggestion = serverSuggestion?.trim();
+  if (
+    !suggestion ||
+    ruleConflict ||
+    suggestion.toLocaleLowerCase() === "suspense" ||
+    suggestion.toLocaleLowerCase() === bankLedger.trim().toLocaleLowerCase() ||
+    ledgers.some((name) => name.trim().toLocaleLowerCase() === suggestion.toLocaleLowerCase())
+  ) return null;
+  return suggestion;
+}
+
+export function groupForLedger(ledgers: Pick<Ledger, "name" | "parentGroup">[], ledgerName: string): string | null {
+  const key = ledgerName.trim().toLocaleLowerCase();
+  if (!key) return null;
+  return ledgers.find((ledger) => ledger.name.trim().toLocaleLowerCase() === key)?.parentGroup || null;
 }
 
 export interface PostProblem {

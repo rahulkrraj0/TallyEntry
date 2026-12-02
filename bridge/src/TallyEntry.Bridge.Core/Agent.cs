@@ -62,9 +62,20 @@ public interface ICloudTransport
 }
 
 public sealed class ConnectorAgent(ConnectorConfig config, ICloudTransport cloud, DeviceCredentialStore creds,
-                                   AdapterFactory factory, JobProcessor processor, IJobStore store, string agentVersion = "1.0.0", IEventOutbox? outbox = null)
+                                   AdapterFactory factory, JobProcessor processor, IJobStore store, string agentVersion = "1.0.0", IEventOutbox? outbox = null,
+                                   TimeSpan? tallyDiscoveryCacheDuration = null, TimeSpan? tallyHeartbeatProbeTimeout = null, TimeProvider? timeProvider = null)
 {
     private readonly IEventOutbox _outbox = outbox ?? new JsonFileEventOutbox(null);
+    private readonly TimeSpan _tallyDiscoveryCacheDuration = tallyDiscoveryCacheDuration ?? TimeSpan.FromMinutes(5);
+    private readonly TimeSpan _tallyHeartbeatProbeTimeout = tallyHeartbeatProbeTimeout ?? TimeSpan.FromSeconds(10);
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly SemaphoreSlim _heartbeatDiscoveryLock = new(1, 1);
+    private TallyHeartbeatSnapshot? _heartbeatSnapshot;
+    private DateTimeOffset _heartbeatSnapshotAt;
+
+    private sealed record TallyHeartbeatSnapshot(
+        IReadOnlyList<HeartbeatInstance> Instances,
+        IReadOnlyList<HeartbeatCompany> Companies);
 
     public async Task<DeviceCredentials> EnsurePairedAsync(string? pairingCode, CancellationToken ct)
     {
@@ -85,23 +96,54 @@ public sealed class ConnectorAgent(ConnectorConfig config, ICloudTransport cloud
     public async Task<HeartbeatPayload> SendHeartbeatAsync(CancellationToken ct)
     {
         var c = creds.Load() ?? throw new BridgeException("NOT_PAIRED", "Not paired.");
-        var instances = new List<HeartbeatInstance>(); var companies = new List<HeartbeatCompany>();
-        foreach (var ep in config.ApprovedEndpoints)
-        {
-            try
-            {
-                var (_, info) = await factory.ResolveAsync(ep, ct);
-                instances.Add(new(ep.Host, ep.Port, info.Product.Raw, info.Capabilities.Json ? ["xml", "json"] : ["xml"], true));
-                companies.AddRange(info.Companies.Select(x => new HeartbeatCompany(x.Name, x.Guid)));
-            }
-            catch (BridgeException) { instances.Add(new(ep.Host, ep.Port, "unknown", [], false)); }
-        }
+        var snapshot = await GetHeartbeatTallySnapshotAsync(ct);
         var all = store.All();
-        var hb = new HeartbeatPayload(c.ConnectorId, agentVersion, "online", instances, companies,
+        var hb = new HeartbeatPayload(c.ConnectorId, agentVersion, "online", snapshot.Instances, snapshot.Companies,
             new(all.Count(j => j.State is JobState.Queued or JobState.Accepted or JobState.Processing), all.Count(j => j.State == JobState.Failed),
                 all.Count(j => j.State is JobState.Uncertain or JobState.ManualReview)));
         await cloud.SendHeartbeatAsync(hb, ct);
         return hb;
+    }
+
+    private async Task<TallyHeartbeatSnapshot> GetHeartbeatTallySnapshotAsync(CancellationToken ct)
+    {
+        await _heartbeatDiscoveryLock.WaitAsync(ct);
+        try
+        {
+            var now = _timeProvider.GetUtcNow();
+            if (_heartbeatSnapshot is not null && now - _heartbeatSnapshotAt < _tallyDiscoveryCacheDuration)
+                return _heartbeatSnapshot;
+
+            var instances = new List<HeartbeatInstance>();
+            var companies = new List<HeartbeatCompany>();
+            foreach (var ep in config.ApprovedEndpoints)
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(_tallyHeartbeatProbeTimeout);
+                try
+                {
+                    var (_, info) = await factory.ResolveAsync(ep, timeout.Token);
+                    instances.Add(new(ep.Host, ep.Port, info.Product.Raw, info.Capabilities.Json ? ["xml", "json"] : ["xml"], true));
+                    companies.AddRange(info.Companies.Select(x => new HeartbeatCompany(x.Name, x.Guid)));
+                }
+                catch (BridgeException)
+                {
+                    instances.Add(new(ep.Host, ep.Port, "unknown", [], false));
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    instances.Add(new(ep.Host, ep.Port, "unknown", [], false));
+                }
+            }
+
+            _heartbeatSnapshot = new(instances, companies);
+            _heartbeatSnapshotAt = _timeProvider.GetUtcNow();
+            return _heartbeatSnapshot;
+        }
+        finally
+        {
+            _heartbeatDiscoveryLock.Release();
+        }
     }
 
     /// <summary>Send queued events in order; stop at the first failure and keep the rest for the next tick.</summary>

@@ -17,7 +17,7 @@ internal sealed class BridgeManagerForm : Form
     private const string ExecutableName = "TallyEntryBridge-Setup.exe";
     private static readonly string InstallDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "TallyEntry", "Bridge");
-    private static readonly HttpClient CloudHealthClient = new() { Timeout = TimeSpan.FromSeconds(3) };
+    private static readonly HttpClient CloudHealthClient = new() { Timeout = TimeSpan.FromSeconds(15) };
 
     private readonly TextBox _cloudUrl = new();
     private readonly TextBox _tallyHost = new();
@@ -32,6 +32,14 @@ internal sealed class BridgeManagerForm : Form
     private readonly Button _startButton = new();
     private readonly Button _stopButton = new();
     private readonly Button _dotnetButton = new();
+    private readonly Label _startupStatus = new() { Text = "Checking Bridge status..." };
+    private readonly ProgressBar _startupProgress = new()
+    {
+        Style = ProgressBarStyle.Marquee,
+        MarqueeAnimationSpeed = 30,
+        Width = 160,
+        Height = 18
+    };
     private readonly System.Windows.Forms.Timer _statusTimer = new();
     private readonly ToolTip _statusToolTip = new();
     private bool _checkingStatus;
@@ -42,22 +50,30 @@ internal sealed class BridgeManagerForm : Form
     {
         Text = "TallyEntry Bridge";
         Width = 620;
-        Height = 700;
-        MinimumSize = new Size(580, 660);
+        Height = 720;
+        MinimumSize = new Size(580, 700);
         StartPosition = FormStartPosition.CenterScreen;
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
         Font = new Font("Segoe UI", 9F);
 
         BuildLayout();
         LoadSettings();
-        _serviceState = QueryServiceState();
+        _serviceState = ServiceState.NotInstalled;
         UpdateServiceButtons();
-        UpdateDotnetStatus();
 
         _statusTimer.Interval = 5000;
         _statusTimer.Tick += async (_, _) => await RefreshStatusAsync();
         Shown += async (_, _) =>
         {
-            await RefreshStatusAsync();
+            try
+            {
+                await Task.WhenAll(RefreshStatusAsync(), UpdateDotnetStatusAsync());
+            }
+            finally
+            {
+                _startupStatus.Visible = false;
+                _startupProgress.Visible = false;
+            }
             _statusTimer.Start();
         };
         FormClosed += (_, _) => _statusTimer.Stop();
@@ -70,7 +86,7 @@ internal sealed class BridgeManagerForm : Form
             Dock = DockStyle.Fill,
             Padding = new Padding(20),
             ColumnCount = 2,
-            RowCount = 13,
+            RowCount = 14,
             AutoSize = false
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 155));
@@ -88,6 +104,7 @@ internal sealed class BridgeManagerForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 50));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
         var title = new Label
         {
             Text = "TallyEntry Bridge",
@@ -167,13 +184,27 @@ internal sealed class BridgeManagerForm : Form
 
         var note = new Label
         {
-            Text = "Install saves the Bridge under Program Files, starts its Windows service, and creates a desktop shortcut. The service runs at Windows startup.",
+            Text = "The Bridge runs quietly in the background and reconnects automatically. Stop disables it until you choose Start / Restart.",
             Dock = DockStyle.Fill,
             ForeColor = SystemColors.GrayText,
             TextAlign = ContentAlignment.MiddleLeft
         };
         root.Controls.Add(note, 0, 12);
         root.SetColumnSpan(note, 2);
+
+        var startupPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Visible = true
+        };
+        _startupStatus.AutoSize = true;
+        _startupStatus.TextAlign = ContentAlignment.MiddleLeft;
+        startupPanel.Controls.Add(_startupStatus);
+        startupPanel.Controls.Add(_startupProgress);
+        root.Controls.Add(startupPanel, 0, 13);
+        root.SetColumnSpan(startupPanel, 2);
 
         Controls.Add(root);
     }
@@ -311,6 +342,7 @@ internal sealed class BridgeManagerForm : Form
 
             await RunScAsync("description", ServiceName, "Connects TallyEntry to TallyPrime / Tally.ERP 9.");
             await RunScAsync("failure", ServiceName, "reset=", "86400", "actions=", "restart/5000/restart/30000/restart/60000");
+            await RunScAsync("failureflag", ServiceName, "1");
             await SetDataDirectoryPermissionsAsync(root);
             await RunScAsync("start", ServiceName);
             await WaitForServiceStateAsync(ServiceState.Running);
@@ -362,6 +394,9 @@ internal sealed class BridgeManagerForm : Form
             {
                 throw new InvalidOperationException("The Bridge service is not in a state that can be started.");
             }
+            await RunScAsync("config", ServiceName, "start=", "delayed-auto");
+            await RunScAsync("failure", ServiceName, "reset=", "86400", "actions=", "restart/5000/restart/30000/restart/60000");
+            await RunScAsync("failureflag", ServiceName, "1");
             await RunScAsync("start", ServiceName);
             await WaitForServiceStateAsync(ServiceState.Running);
         }
@@ -388,6 +423,8 @@ internal sealed class BridgeManagerForm : Form
                 await RunScAsync("stop", ServiceName);
                 await WaitForServiceStateAsync(ServiceState.Stopped);
             }
+            if (state != ServiceState.NotInstalled)
+                await RunScAsync("config", ServiceName, "start=", "disabled");
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
         {
@@ -521,7 +558,11 @@ internal sealed class BridgeManagerForm : Form
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or UriFormatException)
         {
-            _cloudStatus.Text = $"Cannot reach API: {ex.Message}";
+            _cloudStatus.Text = ex is TaskCanceledException
+                ? $"API health check timed out after 15 seconds. Check DNS/firewall access to {_cloudUrl.Text.Trim()}."
+                : ex is HttpRequestException
+                    ? $"Cannot reach API: {ex.Message}"
+                    : $"Invalid API address: {ex.Message}";
             _cloudStatus.ForeColor = Color.DarkRed;
         }
     }
@@ -564,9 +605,13 @@ internal sealed class BridgeManagerForm : Form
         _stopButton.Enabled = installed && !_serviceOperationInProgress;
     }
 
-    private void UpdateDotnetStatus()
+    private async Task UpdateDotnetStatusAsync()
     {
-        var sdkVersion = GetInstalledDotnetSdkVersion();
+        UpdateDotnetStatus(await Task.Run(GetInstalledDotnetSdkVersion));
+    }
+
+    private void UpdateDotnetStatus(string? sdkVersion)
+    {
         _dotnetStatus.Text = sdkVersion is null ? "Not installed" : $"Installed ({sdkVersion})";
         _dotnetStatus.ForeColor = sdkVersion is null ? Color.DarkOrange : Color.DarkGreen;
         _dotnetButton.Enabled = sdkVersion is null;
@@ -577,7 +622,7 @@ internal sealed class BridgeManagerForm : Form
     {
         if (GetInstalledDotnetSdkVersion() is { } installedVersion)
         {
-            UpdateDotnetStatus();
+            UpdateDotnetStatus(installedVersion);
             MessageBox.Show(this, $".NET 8 SDK {installedVersion} is already installed.", "TallyEntry Bridge",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
@@ -619,8 +664,9 @@ internal sealed class BridgeManagerForm : Form
                 throw new InvalidOperationException($"The .NET SDK installer failed with exit code {result.ExitCode}: {result.Output.Trim()}");
 
             ConfigureDotnetEnvironment();
-            UpdateDotnetStatus();
-            if (GetInstalledDotnetSdkVersion() is null)
+            var verifiedVersion = GetInstalledDotnetSdkVersion();
+            UpdateDotnetStatus(verifiedVersion);
+            if (verifiedVersion is null)
                 throw new InvalidOperationException("The installer completed, but .NET 8 SDK could not be found. Restart Windows and check again.");
 
             MessageBox.Show(this, "The .NET 8 SDK is installed and DOTNET_ROOT/PATH are configured. Open terminals will need to be reopened to see the updated PATH.",
@@ -647,7 +693,7 @@ internal sealed class BridgeManagerForm : Form
                         "TallyEntry Bridge", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
-            UpdateDotnetStatus();
+            await UpdateDotnetStatusAsync();
         }
     }
 

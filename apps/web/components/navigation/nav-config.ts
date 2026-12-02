@@ -96,12 +96,12 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     title: "Document Center",
     items: [
-      { label: "Bank Statements", href: "/documents/bank-statements", icon: "Landmark", availability: "supported", phase: 5 },
       { label: "All Documents", href: "/documents", icon: "Files", availability: "supported", phase: 6 },
-      { label: "Invoice Scanner", href: "/documents/scanner", icon: "ScanLine", availability: "partial", phase: 6, missing: "Invoice files can be stored, but OCR and field extraction are not available." },
-      { label: "PDF Uploads", href: "/documents/pdf", icon: "FileUp", availability: "supported", phase: 6 },
-      { label: "XML Import", href: "/documents/xml-import", icon: "FileCode", availability: "supported", phase: 6 },
-   
+      { label: "Bank Statements", href: "/documents/bank-statements", icon: "Landmark", availability: "supported", phase: 5 },
+
+      { label: "Invoice PDFs", href: "/documents/scanner", icon: "ScanLine", availability: "partial", phase: 6, missing: "Selectable-text invoice PDFs can be previewed; scanned files and images can be stored, but OCR is not available." },
+
+
       { label: "Excel Import", href: "/documents/excel-import", icon: "Sheet", availability: "supported", phase: 6 },
       { label: "CSV Import", href: "/documents/csv-import", icon: "Sheet", availability: "supported", phase: 6 },
       { label: "Export History", href: "/documents/exports", icon: "History", availability: "supported", phase: 6 },

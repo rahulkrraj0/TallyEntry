@@ -44,7 +44,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(connectorConfig);
         services.AddSingleton(sp => new ConnectorAgent(connectorConfig,
             sp.GetRequiredService<ICloudTransport>(), sp.GetRequiredService<DeviceCredentialStore>(), sp.GetRequiredService<AdapterFactory>(),
-            sp.GetRequiredService<JobProcessor>(), sp.GetRequiredService<IJobStore>(), agentVersion, sp.GetRequiredService<IEventOutbox>()));
+            sp.GetRequiredService<JobProcessor>(), sp.GetRequiredService<IJobStore>(), agentVersion, sp.GetRequiredService<IEventOutbox>(),
+            TimeSpan.FromSeconds(settings.TallyDiscoveryCacheSeconds), TimeSpan.FromSeconds(settings.TallyHeartbeatProbeTimeoutSeconds),
+            sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<PairingCodeProvider>(() => configuration[$"{BridgeSettings.Section}:PairingCode"]);
         services.AddSingleton<BridgeWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<BridgeWorker>());

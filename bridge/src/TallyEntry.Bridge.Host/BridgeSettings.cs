@@ -26,6 +26,8 @@ public sealed class BridgeSettings
     public string DeviceName { get; set; } = Environment.MachineName;
     public int PollIntervalSeconds { get; set; } = 5;
     public int HeartbeatIntervalSeconds { get; set; } = 30;
+    public int TallyDiscoveryCacheSeconds { get; set; } = 300;
+    public int TallyHeartbeatProbeTimeoutSeconds { get; set; } = 10;
     public int MaxBackoffSeconds { get; set; } = 120;
     public int TallyRequestTimeoutSeconds { get; set; } = 60;
     public int TallyConnectTimeoutSeconds { get; set; } = 5;
@@ -47,6 +49,8 @@ public sealed class BridgeSettings
         if (string.IsNullOrWhiteSpace(DeviceName)) e.Add("DeviceName is required.");
         if (PollIntervalSeconds < 1) e.Add("PollIntervalSeconds must be at least 1.");
         if (HeartbeatIntervalSeconds < 1) e.Add("HeartbeatIntervalSeconds must be at least 1.");
+        if (TallyDiscoveryCacheSeconds < 1) e.Add("TallyDiscoveryCacheSeconds must be at least 1.");
+        if (TallyHeartbeatProbeTimeoutSeconds < 1) e.Add("TallyHeartbeatProbeTimeoutSeconds must be at least 1.");
         if (MaxBackoffSeconds < PollIntervalSeconds) e.Add("MaxBackoffSeconds must be >= PollIntervalSeconds.");
         if (TallyRequestTimeoutSeconds < 1 || TallyConnectTimeoutSeconds < 1) e.Add("Tally timeouts must be at least 1 second.");
         if (MaxTallyResponseMb < 1) e.Add("MaxTallyResponseMb must be at least 1.");

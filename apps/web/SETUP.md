@@ -93,7 +93,7 @@ Open http://localhost:3000.
 - Users can edit their own name and mobile number under **Settings > My profile**.
 - Existing organizations are marked `legacy` when first viewed and are not interrupted by the demo rollout. New organizations start pending until an administrator activates them.
 - File uploads require an active, unexpired subscription, including for existing legacy organizations. Browsing and downloading existing files remain available.
-- For a database that does not use development `AUTO_CREATE_TABLES`, apply `services/api/migrations/20261128_billing_referrals.sql` and `services/api/migrations/004_user_soft_delete.sql` before deploying this version.
+- For a database that does not use development `AUTO_CREATE_TABLES`, apply `services/api/migrations/20261128_billing_referrals.sql`, `services/api/migrations/004_user_soft_delete.sql`, and `services/api/migrations/20261201_six_character_referral_codes.sql` before deploying this version. The referral-code migration replaces existing codes with unique six-character alphanumeric codes; existing referral relationships remain intact.
 
 Checks: `pytest` in `services/api`; `npm run typecheck && npm run lint && npm test` in `apps/web`.
 
@@ -149,9 +149,10 @@ Docker's internal `db:5432` connection; the published HTTPS hostname for port 54
 PostgreSQL connection endpoint. If the API hostname remains on a different registrable domain,
 browser cookie authentication will not work reliably.
 
-The Tally Connector page's **Download Bridge** button serves `/bridge/TallyEntryBridge-Setup.exe`.
-Publish the built installer at `apps/web/public/bridge/TallyEntryBridge-Setup.exe` (or configure the
-web host to serve that same URL) before deploying, so the button downloads the installer.
+The Tally Connector page's **Download Bridge** button serves
+`/bridge/TallyEntryBridge-Setup-1.0.7-background.exe`. Publish the built installer at
+`apps/web/public/bridge/TallyEntryBridge-Setup-1.0.7-background.exe` before deploying, so the
+button downloads the latest installer.
 
 ### Custom import formats
 

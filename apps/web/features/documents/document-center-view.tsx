@@ -197,6 +197,34 @@ export function DocumentCenterView({ path }: { path: string }) {
 
   return (
     <div className="space-y-4">
+      {path === "/documents" ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Choose the right upload</CardTitle>
+            <CardDescription>Pick a workflow based on the file you have. Bank statements and accounting documents use different import steps.</CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-3 sm:grid-cols-2">
+            <Link href="/documents/bank-statements" className="rounded-lg border p-4 transition-colors hover:border-primary/50 hover:bg-muted/30">
+              <span className="font-semibold">Bank statements</span>
+              <span className="mt-1 block text-sm text-muted-foreground">PDF, image, CSV, or Excel statements. Extract transactions, review ledger matches, then approve Payment/Receipt vouchers.</span>
+            </Link>
+            <Link href="/documents/scanner" className="rounded-lg border p-4 transition-colors hover:border-primary/50 hover:bg-muted/30">
+              <span className="font-semibold">Sales or purchase invoices</span>
+              <span className="mt-1 block text-sm text-muted-foreground">Use selectable-text PDF invoices, including GST invoices. Choose Sales or Purchase when prompted. Scanned PDFs/images are stored only; OCR is not available.</span>
+            </Link>
+
+            <Link href="/documents/excel-import" className="rounded-lg border p-4 transition-colors hover:border-primary/50 hover:bg-muted/30">
+              <span className="font-semibold">Excel voucher files</span>
+              <span className="mt-1 block text-sm text-muted-foreground">Import a Tally voucher workbook (.xlsx), review the parsed vouchers, then confirm before posting.</span>
+            </Link>
+            <Link href="/documents/csv-import" className="rounded-lg border p-4 transition-colors hover:border-primary/50 hover:bg-muted/30">
+              <span className="font-semibold">CSV voucher files</span>
+              <span className="mt-1 block text-sm text-muted-foreground">Import CSV voucher rows and review the parsed vouchers before confirming a post to Tally.</span>
+            </Link>
+
+          </CardContent>
+        </Card>
+      ) : null}
       {path === "/documents/exports" ? <ExportForm companyId={companyId} /> : null}
       {path !== "/documents/exports" ? (
         <UploadForm

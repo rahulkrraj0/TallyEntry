@@ -25,13 +25,16 @@ From the project root on a build PC, run:
 ```
 
 This builds the Bridge setup executable. The website download is versioned as
-`apps\web\public\bridge\TallyEntryBridge-Setup-1.0.7.exe`.
+`apps\web\public\bridge\TallyEntryBridge-Setup-1.0.7-background.exe`.
 The generated installer installs the Visual C++ runtime, then opens the Bridge setup window. It requests
 administrator access, shows the default cloud URL and Tally host/port, and installs the Bridge under
 `C:\Program Files\TallyEntry\Bridge` as a delayed automatic Windows service when you select
 **Install to this PC / Save and Connect**. The service runs in the background after setup closes and
 starts again when Windows starts. The Bridge manager creates **TallyEntry Bridge** shortcuts on the
 desktop and in the Start menu after successful installation, so you can reopen its settings later.
+Closing the manager does not stop the service. It retries the cloud connection automatically after
+network interruptions. Selecting **Stop** disables the service from restarting at Windows startup;
+choose **Start / Restart** to resume it and restore automatic startup.
 
 The setup app also offers the .NET 8 SDK for other development and command-line tasks. This is
 optional; the Bridge setup/service itself is self-contained.
@@ -55,7 +58,9 @@ In the setup app, configure:
 The setup app separately reports **Cloud API**, the authenticated **Website connector**, and
 **Tally connection** status. If the Tally port is refused, start TallyPrime and enable its HTTP/XML
 server under **F1 > Settings > Connectivity**. This checks network reachability; Tally itself must
-also be running. Do not expose Tally's port to the public internet.
+also be running. To avoid repeatedly querying Tally while idle, heartbeat company discovery is cached
+for five minutes and each discovery probe has a ten-second timeout. Opening a website page that needs
+accounting data still sends a read-only query to Tally. Do not expose Tally's port to the public internet.
 
 ## 4. Install and pair
 

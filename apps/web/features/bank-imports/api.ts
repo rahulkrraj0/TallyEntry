@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
 import { apiRequest } from "@/lib/api/client";
+import { isApiError } from "@/lib/api/errors";
 import { queryKeys } from "@/lib/api/query-keys";
 import { NO_MUTATION_RETRY } from "@/lib/api/retry";
 
@@ -55,7 +56,12 @@ export function useLedgerRules(companyId: string | null) {
   });
 }
 
-function useImportMutation<V, R>(companyId: string, run: (v: V) => Promise<R>, importId?: string) {
+function useImportMutation<V, R>(
+  companyId: string,
+  run: (v: V) => Promise<R>,
+  importId?: string,
+  refreshJobs = false,
+) {
   const qc = useQueryClient();
   return useMutation({
     retry: NO_MUTATION_RETRY, // never replay a write that may already have reached Tally
@@ -63,7 +69,7 @@ function useImportMutation<V, R>(companyId: string, run: (v: V) => Promise<R>, i
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.bankImports(companyId) });
       if (importId) void qc.invalidateQueries({ queryKey: queryKeys.bankImport(companyId, importId) });
-      void qc.invalidateQueries({ queryKey: queryKeys.jobs });
+      if (refreshJobs) void qc.invalidateQueries({ queryKey: queryKeys.jobs });
     },
   });
 }
@@ -98,6 +104,7 @@ export function useCreateBankLedger(companyId: string, importId: string) {
   return useImportMutation(companyId, () =>
     apiRequest(`${base(companyId)}/${importId}/create-bank-ledger`, bankLedgerCreateResultSchema, { method: "POST" }),
     importId,
+    true,
   );
 }
 
@@ -136,6 +143,38 @@ export function useBulkReview(companyId: string, importId: string) {
   );
 }
 
+export function useAutoAssignLedgers(companyId: string, importId: string) {
+  return useImportMutation(
+    companyId,
+    async (assignments: Array<{ transaction_id: string; ledger_name: string }>) => {
+      try {
+        return await apiRequest(`${base(companyId)}/${importId}/transactions/auto-assign-ledgers`, z.null(), {
+          method: "POST",
+          body: { assignments },
+        });
+      } catch (error) {
+        if (!isApiError(error) || error.status !== 405) throw error;
+
+        const byLedger = new Map<string, string[]>();
+        for (const assignment of assignments) {
+          const transactionIds = byLedger.get(assignment.ledger_name) ?? [];
+          transactionIds.push(assignment.transaction_id);
+          byLedger.set(assignment.ledger_name, transactionIds);
+        }
+
+        for (const [ledgerName, transactionIds] of byLedger) {
+          await apiRequest(`${base(companyId)}/${importId}/transactions/bulk`, importDetailSchema, {
+            method: "POST",
+            body: { transaction_ids: transactionIds, ledger_name: ledgerName },
+          });
+        }
+        return null;
+      }
+    },
+    importId,
+  );
+}
+
 export function usePostImport(companyId: string, importId: string) {
   return useImportMutation(
     companyId,
@@ -145,6 +184,7 @@ export function usePostImport(companyId: string, importId: string) {
         body: { acknowledge_balance_issues: v.acknowledgeBalanceIssues },
       }),
     importId,
+      true,
   );
 }
 

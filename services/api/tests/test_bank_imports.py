@@ -384,6 +384,44 @@ def test_suggests_ledger_from_similar_previously_approved_narration(server, api,
     assert suggested["review_status"] == "PENDING"  # a suggestion never approves a row
 
 
+def test_auto_assign_ledgers_batches_safe_rows_and_preserves_review_safeguards(server, api, ws_url, org_id):
+    _, _, cid = setup_company(server, api, ws_url, org_id)
+    detail = ready_import(api, cid)
+    base = f"/companies/{cid}/bank-imports/{detail['id']}"
+    pending, approved, skipped = detail["transactions"]
+
+    assert api.patch(base, json={"bank_ledger_name": "HDFC Bank"}).status_code == 200
+    assert api.patch(
+        f"{base}/transactions/{approved['id']}",
+        json={"review_status": "APPROVED"},
+    ).status_code == 200
+    assert api.patch(
+        f"{base}/transactions/{skipped['id']}",
+        json={"review_status": "SKIPPED"},
+    ).status_code == 200
+
+    response = api.post(
+        f"{base}/transactions/auto-assign-ledgers",
+        json={
+            "assignments": [
+                {"transaction_id": pending["id"], "ledger_name": "Office Rent"},
+                {"transaction_id": approved["id"], "ledger_name": "Sales"},
+                {"transaction_id": skipped["id"], "ledger_name": "HDFC Bank"},
+            ]
+        },
+    )
+
+    assert response.status_code == 204, response.text
+    assert response.content == b""
+    updated = api.get(base).json()["transactions"]
+    assert updated[0]["ledger_name"] == "Office Rent"
+    assert updated[0]["review_status"] == "PENDING"
+    assert updated[1]["ledger_name"] == "Sales"
+    assert updated[1]["review_status"] == "PENDING"  # changed approved content must be re-reviewed
+    assert updated[2]["ledger_name"] == "Suspense"
+    assert updated[2]["review_status"] == "SKIPPED"
+
+
 def test_keyword_rule_assigns_matching_rows_and_applies_to_future_uploads(server, api, ws_url, org_id):
     _, _, cid = setup_company(server, api, ws_url, org_id)
     first = ready_import(api, cid)

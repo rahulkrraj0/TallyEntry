@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 
 import { PageHeader } from "@/components/layout/page-header";
-import { DashboardCharts } from "@/features/dashboard/dashboard-charts";
 import { ConnectorStatusCard } from "@/features/dashboard/connector-status-card";
 import { FigureCards } from "@/features/dashboard/figure-cards";
 import { JobsCard } from "@/features/dashboard/jobs-card";
@@ -13,7 +12,7 @@ export default function DashboardPage() {
     <>
       <PageHeader
         title="Dashboard"
-        description="Live accounting trends, connector health, and recent operations from your selected Tally company."
+        description="Connector health and recent operations from your selected Tally company."
       />
       <div className="space-y-6">
         <FigureCards />
@@ -21,7 +20,6 @@ export default function DashboardPage() {
           <ConnectorStatusCard />
           <JobsCard />
         </div>
-        <DashboardCharts />
       </div>
     </>
   );
