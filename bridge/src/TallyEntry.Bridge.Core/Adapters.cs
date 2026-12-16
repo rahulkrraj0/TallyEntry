@@ -69,6 +69,7 @@ public abstract class TallyXmlAdapter(TallyHttpClient http, string name) : ITall
         Validators.Voucher(spec);
         if (string.IsNullOrWhiteSpace(remoteId))
             throw new ValidationException("VOUCHER_REMOTE_ID_MISSING", "Voucher creation requires a stable import identifier.");
+        spec = await ResolveInventoryGodownsAsync(ep, company, spec, ct);
         var r = TallyResponseParser.ParseImport(await http.SendAsync(ep, TallyXmlBuilder.CreateVoucher(company, spec, remoteId), ct));
         return Accept(r, created: 1);
     }
@@ -85,11 +86,30 @@ public abstract class TallyXmlAdapter(TallyHttpClient http, string name) : ITall
         if (string.IsNullOrWhiteSpace(existing.RemoteId))
             throw new TallyRejectedException("VOUCHER_UPDATE_REMOTE_ID_MISSING",
                 "This voucher has no original Tally REMOTEID, so it cannot be safely altered through XML import. No update was sent.");
+        spec = await ResolveInventoryGodownsAsync(ep, company, spec, ct);
         var r = TallyResponseParser.ParseImport(await http.SendAsync(ep, TallyXmlBuilder.UpdateVoucher(company, existing, spec), ct));
         if (!r.HasErrors && r.Created > 0)
             throw new TallyRejectedException("TALLY_UPDATE_CREATED_DUPLICATE",
                 $"Tally created {r.Created} voucher(s) instead of altering the existing voucher. No automatic deletion was attempted; check Tally for a duplicate.");
         return Accept(r, altered: 1);
+    }
+
+    private async Task<VoucherSpec> ResolveInventoryGodownsAsync(TallyEndpoint ep, string company, VoucherSpec spec, CancellationToken ct)
+    {
+        if (spec.Inventory is not { Count: > 0 } || spec.Inventory.All(line => !string.IsNullOrWhiteSpace(line.Godown)))
+            return spec;
+        var godowns = await ListMastersAsync(ep, company, MasterKinds.Find("godown")!, null, null, ct);
+        var names = godowns.Select(g => g.GetValueOrDefault("name", "").Trim()).Where(n => n.Length > 0).ToList();
+        var defaultGodown = names.FirstOrDefault(n => string.Equals(n, "Main Location", StringComparison.OrdinalIgnoreCase))
+                            ?? names.FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(defaultGodown))
+            return spec;
+        return spec with
+        {
+            Inventory = spec.Inventory
+                .Select(line => string.IsNullOrWhiteSpace(line.Godown) ? line with { Godown = defaultGodown } : line)
+                .ToList(),
+        };
     }
 
     public async Task<ImportResult> CreateMasterAsync(TallyEndpoint ep, string company, MasterMutationSpec spec, CancellationToken ct)
@@ -104,20 +124,34 @@ public abstract class TallyXmlAdapter(TallyHttpClient http, string name) : ITall
                 throw new TallyRejectedException("TALLY_MASTER_ALREADY_EXISTS",
                     $"{kind.Kind.Replace('_', ' ')} '{spec.Name}' already exists. Select it from the list instead of creating it again.");
         }
-        if (spec.Kind == "unit" && spec.IsSimple != false)
+        if (spec.Kind == "unit")
         {
-            var originalName = string.IsNullOrWhiteSpace(spec.OriginalName) ? spec.Name! : spec.OriginalName;
             var units = await ListMastersAsync(ep, company, MasterKinds.Find("unit")!, null, null, ct);
-            var duplicate = units.FirstOrDefault(unit =>
-            {
-                var existingOriginalName = unit.TryGetValue("originalname", out var value) && !string.IsNullOrWhiteSpace(value)
-                    ? value
-                    : unit.GetValueOrDefault("name", "");
-                return string.Equals(existingOriginalName.Trim(), originalName.Trim(), StringComparison.OrdinalIgnoreCase);
-            });
-            if (duplicate is not null)
+            var unitName = spec.Name!.Trim();
+            var existingByName = units.FirstOrDefault(unit =>
+                string.Equals(unit.GetValueOrDefault("name", "").Trim(), unitName, StringComparison.OrdinalIgnoreCase));
+            if (existingByName is not null)
+                throw new TallyRejectedException("TALLY_MASTER_ALREADY_EXISTS",
+                    $"Unit '{existingByName.GetValueOrDefault("name", unitName)}' already exists in Tally. Select it instead of creating it again.");
+            var nameConflictsWithOriginal = units.FirstOrDefault(unit =>
+                string.Equals(unit.GetValueOrDefault("originalname", "").Trim(), unitName, StringComparison.OrdinalIgnoreCase));
+            if (nameConflictsWithOriginal is not null)
                 throw new TallyRejectedException("TALLY_UNIT_ORIGINAL_NAME_DUPLICATE",
-                    $"Original name '{originalName}' is already used by unit '{duplicate.GetValueOrDefault("name", "")}'. Choose a unique original name.");
+                    $"Unit name '{unitName}' is already used as Original name by unit '{nameConflictsWithOriginal.GetValueOrDefault("name", "")}'.");
+
+            if (spec.IsSimple != false && !string.IsNullOrWhiteSpace(spec.OriginalName))
+            {
+                var originalName = spec.OriginalName.Trim();
+                if (string.Equals(originalName, unitName, StringComparison.OrdinalIgnoreCase))
+                    throw new TallyRejectedException("TALLY_UNIT_ORIGINAL_NAME_DUPLICATE",
+                        $"Original name cannot be the same as unit name '{unitName}'. Leave Original name blank or enter a unique formal name.");
+                var duplicate = units.FirstOrDefault(unit =>
+                    string.Equals(unit.GetValueOrDefault("name", "").Trim(), originalName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(unit.GetValueOrDefault("originalname", "").Trim(), originalName, StringComparison.OrdinalIgnoreCase));
+                if (duplicate is not null)
+                    throw new TallyRejectedException("TALLY_UNIT_ORIGINAL_NAME_DUPLICATE",
+                        $"Original name '{originalName}' is already used by unit '{duplicate.GetValueOrDefault("name", "")}'. Choose a unique original name.");
+            }
         }
         var r = TallyResponseParser.ParseImport(await http.SendAsync(ep, TallyXmlBuilder.CreateMaster(company, spec), ct));
         try
@@ -163,7 +197,9 @@ public abstract class TallyXmlAdapter(TallyHttpClient http, string name) : ITall
 
     public async Task<ImportResult> CancelVoucherAsync(TallyEndpoint ep, string company, string voucherType, string guid, CancellationToken ct)
     {
-        var r = TallyResponseParser.ParseImport(await http.SendAsync(ep, TallyXmlBuilder.CancelVoucher(company, voucherType, guid), ct));
+        var existing = (await FindVouchersAsync(ep, company, new VoucherQuery(null, null, guid), ct))
+            .FirstOrDefault(v => string.Equals(v.Guid, guid, StringComparison.OrdinalIgnoreCase));
+        var r = TallyResponseParser.ParseImport(await http.SendAsync(ep, TallyXmlBuilder.CancelVoucher(company, voucherType, guid, existing?.Date), ct));
         return Accept(r, cancelled: 1);
     }
 
@@ -190,6 +226,10 @@ public sealed class TallyPrimeXmlAdapter(TallyHttpClient http) : TallyXmlAdapter
 /// <summary>Detects product/version/companies over XML (the common baseline) and returns the matching adapter.</summary>
 public class AdapterFactory(TallyHttpClient http, IReadOnlyDictionary<TallyEndpoint, string>? productHints = null)
 {
+    internal bool IsCoolingDown(TallyEndpoint ep) => http.IsCoolingDown(ep);
+    internal void EnsureReadAvailable(TallyEndpoint ep) => http.EnsureNotCoolingDown(ep);
+    internal void RecordReadTimeout(TallyEndpoint ep) => http.RecordTimeout(ep);
+
     public virtual async Task<(ITallyProtocolAdapter Adapter, ConnectionInfo Info)> ResolveAsync(TallyEndpoint ep, CancellationToken ct)
     {
         var xml = await http.SendAsync(ep, TallyXmlBuilder.CompanyList(), ct);

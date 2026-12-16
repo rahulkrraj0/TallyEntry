@@ -397,6 +397,7 @@ class ConnectorAdapter:
                     "is_debit": bool(line.get("is_debit")),
                     "is_party": bool(line.get("is_party", False)),
                     "bill_ref": line.get("bill_ref"),
+                    **({"is_inventory_accounting": True} if line.get("is_inventory_accounting") else {}),
                     **(
                         {
                             "bill_allocations": [
@@ -430,6 +431,7 @@ class ConnectorAdapter:
                     "rate": _decimal_str(line["rate"], f"inventory[{i}].rate"),
                     "amount": _decimal_str(line["amount"], f"inventory[{i}].amount"),
                     "direction": line["direction"],
+                    **({"accounting_ledger": line["accounting_ledger"]} if line.get("accounting_ledger") else {}),
                 }
             )
         return {

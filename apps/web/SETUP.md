@@ -122,37 +122,46 @@ Restart the backend. Failed sends are logged and never shown to users. Without `
 
 ## 4. Cookie domain (web app and API on different subdomains)
 
-Example: web at `app.yourdomain.com`, API at `api.yourdomain.com`.
+The browser sends API requests to the web app's same-origin `/api/v1` path. Next.js proxies those requests to `API_PROXY_TARGET` (or, for older configurations, `NEXT_PUBLIC_API_URL`). This keeps HttpOnly auth cookies on the web site's domain, even if the API uses a different hostname.
 
 Backend: `TALLYENTRY_COOKIE_DOMAIN=.yourdomain.com` and `TALLYENTRY_COOKIE_SECURE=true`.
-Frontend: `NEXT_PUBLIC_API_URL=https://api.yourdomain.com`.
+Frontend proxy target: `API_PROXY_TARGET=https://api.yourdomain.com` (or use the Compose default `http://api:8000` when both services share a Docker network).
 
-Why: the web app's route protection checks that the session cookie exists. A cookie set by `api.yourdomain.com`
-without a shared domain is invisible to `app.yourdomain.com`, so every page would redirect to sign-in.
-The cookies are HttpOnly and SameSite=Lax; same-site subdomains are allowed, unrelated domains are not.
-If web and API are on different registrable domains, put them behind one domain (for example proxy `/api` through the web host).
+The API response is returned through the web host, so the browser accepts its session cookie for the web domain. Keep the cookie HttpOnly, Secure, and SameSite=Lax; do not set the cookie domain to a different registrable domain.
 
 ### TallyEntry deployment domains
 
-For `te.zotaro.xyz` and `api.zotaro.xyz`, set the root Docker Compose `.env` values to:
+For `tallyentry.com`, `api.tallyentry.com`, and an externally managed database at
+`db.tallyentry.com`, configure the root Docker Compose `.env` values as follows:
 
 ```env
-NEXT_PUBLIC_API_URL=https://api.zotaro.xyz
-FRONTEND_URL=https://te.zotaro.xyz
-CORS_ORIGINS=["https://te.zotaro.xyz"]
-COOKIE_DOMAIN=.zotaro.xyz
+API_PROXY_TARGET=https://api.tallyentry.com
+NEXT_PUBLIC_SITE_URL=https://tallyentry.com
+FRONTEND_URL=https://tallyentry.com
+CORS_ORIGINS=["https://tallyentry.com"]
+COOKIE_DOMAIN=.tallyentry.com
 COOKIE_SECURE=true
 ```
 
-Route `te.zotaro.xyz` to port 3000 and `api.zotaro.xyz` to port 8000. Keep the database on
-Docker's internal `db:5432` connection; the published HTTPS hostname for port 5433 is not a
-PostgreSQL connection endpoint. If the API hostname remains on a different registrable domain,
-browser cookie authentication will not work reliably.
+Route `tallyentry.com` to the web service on port 3000 and `api.tallyentry.com` to the API
+service on port 8000. The browser calls the API through the web service's same-origin proxy.
+The Compose stack uses its internal `db:5432` database by default; `db.tallyentry.com` is only
+needed if you deliberately configure an external PostgreSQL service. Do not point the API at
+that hostname unless it is configured for PostgreSQL connections with the required credentials,
+port, and TLS settings. The published Compose port 5433 is host-only and is not an HTTPS endpoint.
 
 The Tally Connector page's **Download Bridge** button serves
-`/bridge/TallyEntryBridge-Setup-1.0.7-background.exe`. Publish the built installer at
-`apps/web/public/bridge/TallyEntryBridge-Setup-1.0.7-background.exe` before deploying, so the
+`/bridge/TallyEntryBridge-Setup-1.0.10.exe`. Publish the built installer at
+`apps/web/public/bridge/TallyEntryBridge-Setup-1.0.10.exe` before deploying, so the
 button downloads the latest installer.
+
+### Invoice OCR
+
+The Invoice Scanner imports PDFs with embedded text directly through the text-PDF parser. PDFs with image-only pages and
+invoice images are read automatically with PDF.js/Tesseract.js in the browser, then saved with the private document before
+the invoice preview appears. The first OCR use downloads its scripts and English language data from their CDNs. Parsed voucher
+dates, numbers, party details, ledger lines, and inventory fields can be edited directly in the final preview; edits are
+revalidated and checked against Tally before posting. Review voucher values and totals against the original before posting.
 
 ### Custom import formats
 
@@ -162,8 +171,8 @@ fields. The sample is inspected in memory and is not retained. Saved mappings ar
 selected company. Choose a matching saved format when importing later files with the same layout.
 
 PDF templates match literal labels followed by values (for example, `Invoice No: INV-104`); PDF
-table templates map the detected table headers. Scanned PDFs without selectable text need OCR and
-cannot use these templates. Custom invoice PDF templates currently map one debit and one credit
+table templates map the detected table headers. For a scanned PDF, automatic OCR runs before the
+preview is created. Custom invoice PDF templates currently map one debit and one credit
 ledger line. All mapped imports remain drafts, must pass the existing balance and voucher checks,
 and still require review before posting to Tally.
 

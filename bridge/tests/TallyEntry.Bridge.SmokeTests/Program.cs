@@ -161,7 +161,7 @@ await T("Simple and compound units use the Tally Import Data XML shapes", async 
     var shorthand = new MasterMutationSpec("unit", Name: "Nos", IsSimple: true);
     Validators.Master(shorthand, create: true);
     var shorthandUnit = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", shorthand)).Descendants("UNIT").Single();
-    Eq(shorthandUnit.Element("ORIGINALNAME")?.Value, "Nos", "default original name");
+    Eq(shorthandUnit.Element("ORIGINALNAME")?.Value, null, "omit blank original name so Tally does not reject it as duplicate");
 
     var compound = new MasterMutationSpec("unit", Name: "Doz", IsSimple: false, BaseUnit: "Doz", AdditionalUnit: "Pcs", Conversion: 12m);
     Validators.Master(compound, create: true);
@@ -183,22 +183,28 @@ await T("Cloud wire preserves unit creation fields", async () =>
     Eq(job.Master?.AdditionalUnit, "Pcs", "additional unit");
     Eq(job.Master?.Conversion, 12m, "conversion");
 
-    using var simpleJson = JsonDocument.Parse("""{"id":"job-simple-unit","idempotency_key":"key-simple-unit","operation":"create_unit","company_guid":"guid-demo","company_name":"Demo Co","unit":{"name":"ddd","is_simple":true,"base_unit":"","original_name":"ddd","additional_unit":"","conversion":null,"decimal_places":0}}""");
+    using var simpleJson = JsonDocument.Parse("""{"id":"job-simple-unit","idempotency_key":"key-simple-unit","operation":"create_unit","company_guid":"guid-demo","company_name":"Demo Co","unit":{"name":"ddd","is_simple":true,"base_unit":"","original_name":"Dozens","additional_unit":"","conversion":null,"decimal_places":0}}""");
     var simpleJob = CloudWire.ParseJob(simpleJson.RootElement);
     Is(simpleJob.Master?.Conversion is null, "null conversion should be omitted for simple units");
     Validators.Master(simpleJob.Master!, create: true);
     var simpleUnit = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", simpleJob.Master!)).Descendants("UNIT").Single();
     Eq(simpleUnit.Element("ISSIMPLEUNIT")?.Value, "Yes", "simple unit flag through cloud payload");
-    Eq(simpleUnit.Element("ORIGINALNAME")?.Value, "ddd", "simple unit original name through cloud payload");
+    Eq(simpleUnit.Element("ORIGINALNAME")?.Value, "Dozens", "simple unit original name through cloud payload");
     await Task.CompletedTask;
 });
-await T("Duplicate simple-unit original name is rejected before Tally import", async () =>
+await T("Duplicate or self-matching simple-unit original name is rejected before Tally import", async () =>
 {
     using var e = new Env();
     e.Mock.SeedMaster("Demo Co", "UNIT", ("NAME", "Pieces"), ("ORIGINALNAME", "ddd"), ("ISSIMPLEUNIT", "Yes"));
     var (adapter, _) = await e.Factory.ResolveAsync(e.Ep, ct);
     await Throws<TallyRejectedException>(
-        () => adapter.CreateMasterAsync(e.Ep, "Demo Co", new("unit", Name: "ddd", IsSimple: true, OriginalName: "ddd"), ct),
+        () => adapter.CreateMasterAsync(e.Ep, "Demo Co", new("unit", Name: "Pcs", IsSimple: true, OriginalName: "Pcs"), ct),
+        "TALLY_UNIT_ORIGINAL_NAME_DUPLICATE");
+    await Throws<TallyRejectedException>(
+        () => adapter.CreateMasterAsync(e.Ep, "Demo Co", new("unit", Name: "Box", IsSimple: true, OriginalName: "ddd"), ct),
+        "TALLY_UNIT_ORIGINAL_NAME_DUPLICATE");
+    await Throws<TallyRejectedException>(
+        () => adapter.CreateMasterAsync(e.Ep, "Demo Co", new("unit", Name: "ddd", IsSimple: true, OriginalName: ""), ct),
         "TALLY_UNIT_ORIGINAL_NAME_DUPLICATE");
     Eq(e.Mock.ImportRequests, 0, "duplicate unit create must not be sent to Tally");
 });
@@ -239,6 +245,25 @@ await T("Purchase voucher keeps our voucher number separate from the seller refe
     Eq(automaticXml.Element("REFERENCE")?.Value, "SELLER-INV-42", "seller reference");
     await Task.CompletedTask;
 });
+await T("Cloud wire carries inventory accounting allocations into Tally voucher XML", async () =>
+{
+    using var json = JsonDocument.Parse("""{"id":"job-inventory","idempotency_key":"inventory-key","operation":"create_voucher","company_guid":"guid-demo","company_name":"Demo Co","voucher":{"voucher_type":"Purchase","date":"2026-11-22","reference":"636","auto_number":true,"lines":[{"ledger":"M/S Supplier","amount":"100.00","is_debit":false,"is_party":true,"bill_ref":"636"},{"ledger":"Purchase Account","amount":"100.00","is_debit":true,"is_inventory_accounting":true}],"inventory":[{"stock_item":"Widget","quantity":"2","unit":"Nos","rate":"50","amount":"100","direction":"in","accounting_ledger":"Purchase Account"}]}}""");
+    var job = CloudWire.ParseJob(json.RootElement);
+    var voucher = XDocument.Parse(TallyXmlBuilder.CreateVoucher("Demo Co", job.Voucher!)).Descendants("VOUCHER").Single();
+    Eq(voucher.Element("ISINVOICE")?.Value, "Yes", "invoice flag");
+    Is(!voucher.Elements("LEDGERENTRIES.LIST").Any(entry => entry.Element("LEDGERNAME")?.Value == "Purchase Account"),
+        "accounting ledger remained duplicated");
+    Eq(voucher.Element("ALLINVENTORYENTRIES.LIST")?.Element("BATCHALLOCATIONS.LIST")?.Element("GODOWNNAME")?.Value,
+        "Main Location", "default godown");
+    Eq(voucher.Element("ALLINVENTORYENTRIES.LIST")?.Element("BATCHALLOCATIONS.LIST")?.Element("BATCHNAME")?.Value,
+        "Primary Batch", "default batch");
+    Eq(voucher.Element("ALLINVENTORYENTRIES.LIST")?.Element("ACCOUNTINGALLOCATIONS.LIST")?.Element("LEDGERNAME")?.Value,
+        "Purchase Account", "accounting allocation ledger");
+    var partyEntry = voucher.Elements("LEDGERENTRIES.LIST")
+        .Single(entry => entry.Element("ISPARTYLEDGER")?.Value == "Yes");
+    Eq(partyEntry.Element("BILLALLOCATIONS.LIST")?.Element("NAME")?.Value, "636", "supplier bill reference");
+    await Task.CompletedTask;
+});
 await T("Inventory vouchers use the invoice view and preserve their date", async () =>
 {
     var spec = new VoucherSpec("Sales", new DateOnly(2026, 11, 23), "INV-2607", "Sales invoice",
@@ -247,8 +272,88 @@ await T("Inventory vouchers use the invoice view and preserve their date", async
     var voucher = XDocument.Parse(TallyXmlBuilder.CreateVoucher("Demo Co", spec)).Descendants("VOUCHER").Single();
     Eq((string?)voucher.Attribute("OBJVIEW"), "Invoice Voucher View", "invoice view attribute");
     Eq(voucher.Element("PERSISTEDVIEW")?.Value, "Invoice Voucher View", "invoice persisted view");
+    Eq(voucher.Element("ISINVOICE")?.Value, "Yes", "invoice flag");
     Eq(voucher.Element("DATE")?.Value, "20261123", "invoice date");
     Eq(voucher.Element("EFFECTIVEDATE")?.Value, "20261123", "invoice effective date");
+    await Task.CompletedTask;
+});
+await T("Invoice XML puts party ledger first before CGST/SGST and allows optional stock group", async () =>
+{
+    var stockItem = new MasterMutationSpec("stock_item", Name: "BABY SUIT", Parent: "", Unit: "Pcs", Category: "");
+    Validators.Master(stockItem, create: true);
+    var stockDoc = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", stockItem)).Descendants("STOCKITEM").Single();
+    Is(stockDoc.Element("PARENT") is null, "optional stock group omits PARENT");
+    Is(stockDoc.Element("CATEGORY") is null, "optional stock category omits CATEGORY");
+    Eq(stockDoc.Element("BASEUNITS")?.Value, "Pcs", "base unit");
+
+    var salesSpec = new VoucherSpec("Sales", new DateOnly(2026, 11, 23), "637", "Sales invoice 637",
+        [
+            new("Sales Account", 38160m, false, IsInventoryAccounting: true),
+            new("CGST", 954m, false),
+            new("SGST", 954m, false),
+            new("Aarti Vastralay", 40068m, true, IsParty: true, BillRef: "637"),
+        ],
+        Inventory:
+        [
+            new("BABY SUIT", "", 150m, "Pcs", 118m, 17700m, false, AccountingLedger: "Sales Account"),
+            new("T.SHIRT ART NO.101/DAUNSHOLDER", "", 124m, "Pcs", 165m, 20460m, false, AccountingLedger: "Sales Account"),
+        ]);
+    var voucher = XDocument.Parse(TallyXmlBuilder.CreateVoucher("Demo Co", salesSpec)).Descendants("VOUCHER").Single();
+    Eq(voucher.Element("PARTYLEDGERNAME")?.Value, "Aarti Vastralay", "party ledger name");
+    var ledgerNames = voucher.Elements("LEDGERENTRIES.LIST").Select(entry => entry.Element("LEDGERNAME")?.Value).ToArray();
+    Eq(string.Join(",", ledgerNames), "Aarti Vastralay,CGST,SGST", "party ledger must lead LEDGERENTRIES.LIST");
+    await Task.CompletedTask;
+});
+await T("Inventory invoice assigns item amounts to the marked accounting ledger", async () =>
+{
+    var spec = new VoucherSpec("Purchase", new DateOnly(2026, 11, 22), "INV-636", "Test purchase",
+        [
+            new("M/S RADHEY KISHAN TRADERS", 40081m, false, true, BillRef: "636"),
+            new("Purchase Account", 38172m, true, IsInventoryAccounting: true),
+            new("Input CGST", 954.30m, true),
+            new("Input SGST", 954.30m, true),
+            new("Round Off", 0.40m, true)
+        ],
+        Inventory:
+        [
+            new("BABY SUIT", "", 154m, "Pcs", 118m, 18172m, true, AccountingLedger: "Purchase Account"),
+            new("ART NO 7500 LADY COTTY", "", 160m, "Pcs", 125m, 20000m, true, AccountingLedger: "Purchase Account")
+        ]);
+    var voucher = XDocument.Parse(TallyXmlBuilder.CreateVoucher("Demo Co", spec)).Descendants("VOUCHER").Single();
+    Is(!voucher.Elements("LEDGERENTRIES.LIST").Any(entry => entry.Element("LEDGERNAME")?.Value == "Purchase Account"),
+        "inventory accounting ledger must not also be imported as a standalone ledger entry");
+    var allocations = voucher.Elements("ALLINVENTORYENTRIES.LIST")
+        .Select(entry => entry.Element("ACCOUNTINGALLOCATIONS.LIST")!).ToList();
+    Eq(string.Join(",", allocations.Select(allocation => allocation.Element("LEDGERNAME")?.Value)), "Purchase Account,Purchase Account", "allocation ledgers");
+    Eq(string.Join(",", allocations.Select(allocation => allocation.Element("AMOUNT")?.Value)), "-18172.00,-20000.00", "allocation amounts");
+    await Task.CompletedTask;
+});
+await T("Sales invoice includes the buyer party and allocates stock to the sales ledger", async () =>
+{
+    const string buyer = "Rahman Undergarments";
+    var spec = new VoucherSpec("Sales", new DateOnly(2026, 11, 15), "89", "Sales invoice 89",
+        [
+            new(buyer, 35910m, true, true, BillRef: "89"),
+            new("Sales Account", 34200m, false, IsInventoryAccounting: true),
+            new("Output CGST", 855m, false),
+            new("Output SGST", 855m, false)
+        ],
+        AutoNumber: true,
+        Inventory: [new("Socks in Dozn", "", 300m, "doz", 114m, 34200m, false, AccountingLedger: "Sales Account")]);
+    var voucher = XDocument.Parse(TallyXmlBuilder.CreateVoucher("Demo Co", spec)).Descendants("VOUCHER").Single();
+    Eq(voucher.Element("PARTYLEDGERNAME")?.Value, buyer, "buyer party ledger");
+    var partyEntry = voucher.Elements("LEDGERENTRIES.LIST")
+        .Single(entry => entry.Element("ISPARTYLEDGER")?.Value == "Yes");
+    Eq(partyEntry.Element("BILLALLOCATIONS.LIST")?.Element("NAME")?.Value, "89", "customer bill reference");
+    Eq(partyEntry.Element("BILLALLOCATIONS.LIST")?.Element("AMOUNT")?.Value, "-35910.00", "customer bill amount");
+    Is(!voucher.Elements("LEDGERENTRIES.LIST").Any(entry => entry.Element("LEDGERNAME")?.Value == "Sales Account"),
+        "sales ledger must be allocated under the stock item rather than duplicated");
+    var allocation = voucher.Element("ALLINVENTORYENTRIES.LIST")?.Element("ACCOUNTINGALLOCATIONS.LIST");
+    Eq(allocation?.Element("LEDGERNAME")?.Value, "Sales Account", "sales accounting ledger");
+    Eq(allocation?.Element("ISDEEMEDPOSITIVE")?.Value, "No", "sales allocation direction");
+    Eq(allocation?.Element("AMOUNT")?.Value, "34200.00", "sales allocation amount");
+    var exceptionResult = TallyResponseParser.ParseImport("<ENVELOPE><BODY><DATA><IMPORTRESULT><CREATED>0</CREATED><ERRORS>0</ERRORS><EXCEPTIONS>1</EXCEPTIONS></IMPORTRESULT></DATA></BODY></ENVELOPE>");
+    Is(exceptionResult.HasErrors && exceptionResult.LineErrors.Single().Contains("exception"), "import exceptions must surface as errors");
     await Task.CompletedTask;
 });
 await T("Cloud wire and XML support cost-category mutations", async () =>
@@ -395,6 +500,39 @@ await T("XML-special characters in names are escaped and round-trip", async () =
 
 Console.WriteLine("\n== 3. Sales voucher: create + verify ==");
 await T("Sales voucher posts and preserves its date in Tally", async () => { using var e = new Env(); var j = await e.Proc.ProcessAsync(e.VJob("v1", "WEB-0001"), ct); Eq(j.State, JobState.Succeeded, "state"); Is(j.ResultVoucherId != null, "no voucher id"); Eq(e.Mock.Vouchers["Demo Co"].Single(v => v.Type == "Sales").Date, "20261117", "posted date"); var (a, _) = await e.Factory.ResolveAsync(e.Ep, ct); Eq((await a.FindVouchersAsync(e.Ep, "Demo Co", new("Sales", "WEB-0001", null), ct)).Count, 1, "found"); });
+await T("Purchase invoice imports inventory accounting allocations without duplicating purchase ledger", async () =>
+{
+    using var e = new Env();
+    foreach (var ledger in new[] { "M/S RADHEY KISHAN TRADERS", "Purchase Account", "Input CGST", "Input SGST", "Round Off" })
+        e.Mock.Ledgers["Demo Co"][ledger] = "Duties & Taxes";
+    var spec = new VoucherSpec("Purchase", new DateOnly(2026, 11, 22), "INV-636", "Purchase invoice 636",
+        [
+            new("M/S RADHEY KISHAN TRADERS", 40081m, false, true, BillRef: "636"),
+            new("Purchase Account", 38172m, true, IsInventoryAccounting: true),
+            new("Input CGST", 954.30m, true),
+            new("Input SGST", 954.30m, true),
+            new("Round Off", 0.40m, true)
+        ],
+        AutoNumber: true,
+        SupplierReference: "636",
+        Inventory:
+        [
+            new("BABY SUIT", "", 154m, "Pcs", 118m, 18172m, true, AccountingLedger: "Purchase Account"),
+            new("ART NO 7500 LADY COTTY", "", 160m, "Pcs", 125m, 20000m, true, AccountingLedger: "Purchase Account")
+        ]);
+    var job = await e.Proc.ProcessAsync(e.VJob("inventory-purchase", "INV-636", spec), ct);
+    Eq(job.State, JobState.Succeeded, "state");
+    Eq(e.Mock.VoucherCount("Demo Co"), 1, "voucher count");
+    var imported = XDocument.Parse(e.Mock.LastImportBody!).Descendants("VOUCHER").Single();
+    Is(!imported.Elements("LEDGERENTRIES.LIST").Any(entry => entry.Element("LEDGERNAME")?.Value == "Purchase Account"),
+        "purchase ledger was duplicated outside inventory allocation");
+    Eq(imported.Descendants("ACCOUNTINGALLOCATIONS.LIST").Count(), 2, "inventory allocations");
+    var partyEntry = imported.Elements("LEDGERENTRIES.LIST")
+        .Single(entry => entry.Element("ISPARTYLEDGER")?.Value == "Yes");
+    Eq(partyEntry.Element("BILLALLOCATIONS.LIST")?.Element("NAME")?.Value, "636", "supplier bill reference");
+    Eq(partyEntry.Element("BILLALLOCATIONS.LIST")?.Element("BILLTYPE")?.Value, "New Ref", "supplier bill type");
+    Eq(partyEntry.Element("BILLALLOCATIONS.LIST")?.Element("AMOUNT")?.Value, "40081.00", "supplier bill amount");
+});
 await T("Auto-numbered purchase reconciles by seller reference", async () =>
 {
     using var e = new Env();
@@ -599,6 +737,39 @@ await T("Heartbeat reuses Tally discovery between refreshes", async () =>
     clock.Advance(TimeSpan.FromMinutes(5));
     await agent.SendHeartbeatAsync(ct);
     Eq(e.Mock.TotalRequests, firstProbeRequestCount + 1, "discovery request after cache expiration");
+});
+await T("Frozen Tally read cooldown skips hammering timed-out endpoints for heartbeat and read queries", async () =>
+{
+    using var e = new Env();
+    var clock = new FakeClock();
+    var http = new TallyHttpClient(e.Policy, TimeSpan.FromMilliseconds(200), freezeCooldown: TimeSpan.FromSeconds(15), timeProvider: clock);
+    var factory = new AdapterFactory(http);
+    var q = new BridgeQueries(new ConnectorConfig("PC", [e.Ep], [new(Env.Co.Guid, Env.Co.Name, e.Ep)]), factory, e.Policy);
+    var cloud = new FakeCloud { Codes = { "FRZ" } };
+    var credentials = new DeviceCredentialStore(P("freeze-guard.cred"), new AesGcmProtector(P("freeze-guard.key")));
+    var agent = new ConnectorAgent(new ConnectorConfig("PC", [e.Ep], [new(Env.Co.Guid, Env.Co.Name, e.Ep)]),
+        cloud, credentials, factory, new JobProcessor(e.Store, factory, e.Policy, clock), e.Store,
+        tallyDiscoveryCacheDuration: TimeSpan.FromSeconds(1), tallyHeartbeatProbeTimeout: TimeSpan.FromSeconds(5), timeProvider: clock);
+    await agent.EnsurePairedAsync("FRZ", ct);
+
+    e.Mock.SlowMs = 800;
+    e.Mock.QueueFault(Fault.SlowAfterProcessing);
+    var timedOutJob = await new JobProcessor(e.Store, factory, e.Policy, clock).ProcessAsync(e.VJob("frz-1", "WEB-FRZ"), ct);
+    Eq(timedOutJob.State, JobState.Uncertain, "frozen write turns Uncertain");
+    Is(http.IsCoolingDown(e.Ep), "cooldown must activate after Tally timeout");
+
+    var requestsDuringFreeze = e.Mock.TotalRequests;
+    await Throws<TallyTransportException>(() => q.ListMastersAsync(Env.Co.Guid, "unit", null, null, ct), "TRANSPORT_TIMEOUT");
+    Eq(e.Mock.TotalRequests, requestsDuringFreeze, "read query during freeze cooldown must fail fast without hitting Tally");
+
+    var hbFrozen = await agent.SendHeartbeatAsync(ct);
+    Is(!hbFrozen.TallyInstances.Single().Reachable, "heartbeat during cooldown marks endpoint unreachable without probing");
+    Eq(e.Mock.TotalRequests, requestsDuringFreeze, "heartbeat during freeze cooldown must not probe Tally");
+
+    clock.Advance(TimeSpan.FromSeconds(16));
+    Is(!http.IsCoolingDown(e.Ep), "cooldown expires after 15s");
+    var ledgers = await q.ListLedgersAsync(Env.Co.Guid, ct);
+    Is(ledgers.Count > 0, "reads recover automatically after cooldown");
 });
 await T("Agent: cloud job -> accepted + completed events, voucher in Tally; host fields from cloud are ignored", async () => { using var e = new Env(); var cloud = new FakeCloud(); var ag = MakeAgent(e, cloud, P("c5.bin"), P("k5.bin")); var raw = """{"id":"j1","idempotency_key":"agent-1","operation":"CreateVoucher","company_guid":"guid-demo","tally_host":"10.9.9.9","tally_port":9000,"voucher":{"VoucherType":"Sales","Date":"2026-11-17","Reference":"WEB-0070","Narration":"x","Lines":[{"Ledger":"ABC Traders","Amount":1180.00,"IsDebit":true},{"Ledger":"Sales Account","Amount":1000.00,"IsDebit":false},{"Ledger":"Output GST","Amount":180.00,"IsDebit":false}]}}"""; cloud.Jobs.Enqueue(JsonSerializer.Deserialize<JobEnvelope>(raw, jsonOpt)!); Eq(await ag.RunOnceAsync(ct), 1, "jobs"); Eq(cloud.Events.Select(x => x.Event).ToArray().Length, 2, "events"); Eq(cloud.Events[0].Event, "job.accepted", "first"); Eq(cloud.Events[1].Event, "job.completed", "second"); Eq(e.Mock.VoucherCount("Demo Co"), 1, "voucher"); });
 await T("Agent: job for a company not assigned to this connector -> failed event", async () => { using var e = new Env(); var cloud = new FakeCloud(); var ag = MakeAgent(e, cloud, P("c6.bin"), P("k6.bin")); cloud.Jobs.Enqueue(new("j2", "agent-2", JobOperation.CreateVoucher, "guid-not-mine", null, Env.Sales("X"))); await ag.RunOnceAsync(ct); Eq(cloud.Events.Last().ErrorCode, "COMPANY_NOT_ASSIGNED", "code"); Eq(e.Mock.TotalRequests, 0, "traffic"); });

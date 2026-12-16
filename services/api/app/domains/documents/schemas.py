@@ -3,9 +3,11 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.domains.documents.storage import UPLOAD_KINDS
+
+Date = date
 
 
 class DocumentOut(BaseModel):
@@ -17,6 +19,8 @@ class DocumentOut(BaseModel):
     sha256: str
     note: str | None
     meta: dict[str, Any]
+    ocr_ready: bool = False
+    ocr_required: bool = False
     created_at: datetime
     created_by: str
 
@@ -26,6 +30,19 @@ class DocumentUpdate(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
     category: str | None = Field(default=None, max_length=100)
     tags: list[str] | None = Field(default=None, max_length=20)
+
+
+class OCRPageTextRequest(BaseModel):
+    pages: list[str] = Field(min_length=1, max_length=100)
+
+    @field_validator("pages")
+    @classmethod
+    def validate_page_text(cls, pages: list[str]) -> list[str]:
+        if any(not page.strip() for page in pages):
+            raise ValueError("Every OCR page must contain recognized text.")
+        if any(len(page) > 200_000 for page in pages) or sum(map(len, pages)) > 2_000_000:
+            raise ValueError("OCR text is too large. Split the invoice into smaller files.")
+        return [page.strip() for page in pages]
 
 
 class DocumentPage(BaseModel):
@@ -75,6 +92,10 @@ class ImportVoucher(BaseModel):
     original_date: date | None = None
     source_company_name: str = ""
     source_company_gstin: str = ""
+    seller_name: str = ""
+    seller_gstin: str = ""
+    buyer_name: str = ""
+    buyer_gstin: str = ""
     requires_party_ledger: bool = False
     invoice_total: Decimal | None = None
     total: Decimal
@@ -82,6 +103,42 @@ class ImportVoucher(BaseModel):
     inventory: list[ImportInventory] = Field(default_factory=list)
     errors: list[str]
     posting: PostingState | None = None
+
+
+class ImportLineEdit(BaseModel):
+    ledger: str = Field(max_length=255)
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    side: Literal["Dr", "Cr"]
+    is_party: bool = False
+
+
+class ImportInventoryEdit(BaseModel):
+    stock_item: str = Field(max_length=255)
+    quantity: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    unit: str = Field(default="", max_length=32)
+    rate: Decimal = Field(ge=0, max_digits=18, decimal_places=4)
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
+    direction: Literal["in", "out"]
+    hsn_code: str = Field(default="", max_length=32)
+    gst_rate: Decimal | None = Field(default=None, ge=0, max_digits=8, decimal_places=4)
+    additional_description: str = Field(default="", max_length=1000)
+
+
+class ImportVoucherEdit(BaseModel):
+    index: int = Field(ge=1)
+    voucher_type: str = Field(max_length=255)
+    date: Date | None = None
+    reference: str = Field(max_length=255)
+    narration: str = Field(max_length=1000)
+    party: str = Field(default="", max_length=255)
+    supplier_reference: str | None = Field(default=None, max_length=255)
+    gstin: str = Field(default="", max_length=32)
+    place_of_supply: str = Field(default="", max_length=255)
+    invoice_total: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
+    seller_name: str = Field(default="", max_length=255)
+    buyer_name: str = Field(default="", max_length=255)
+    lines: list[ImportLineEdit] = Field(max_length=200)
+    inventory: list[ImportInventoryEdit] = Field(default_factory=list, max_length=200)
 
 
 class ImportSourceCompany(BaseModel):
@@ -113,6 +170,17 @@ class ImportPostRequest(BaseModel):
     template_id: uuid.UUID | None = None
     source_company_gstin: str | None = Field(default=None, max_length=32)
     sales_party_ledger: str | None = Field(default=None, max_length=255)
+    vouchers: list[ImportVoucherEdit] | None = Field(default=None, max_length=2000)
+
+
+class ImportPreviewRequest(BaseModel):
+    voucher_type: str | None = Field(default=None, max_length=255)
+    check_tally: bool = False
+    target_company_id: uuid.UUID | None = None
+    source_company_gstin: str | None = Field(default=None, max_length=32)
+    sales_party_ledger: str | None = Field(default=None, max_length=255)
+    template_id: uuid.UUID | None = None
+    vouchers: list[ImportVoucherEdit] | None = Field(default=None, max_length=2000)
 
 
 class ImportPostResult(BaseModel):

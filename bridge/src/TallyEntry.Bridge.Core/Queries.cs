@@ -32,6 +32,7 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
             try
             {
                 policy.EnsureHost(ep);
+                factory.EnsureReadAvailable(ep);
                 var (_, info) = await factory.ResolveAsync(ep, ct);
                 if (config.AutoDiscoverCompanies)
                 {
@@ -67,6 +68,7 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
                 try
                 {
                     policy.EnsureHost(ep);
+                    factory.EnsureReadAvailable(ep);
                     var (adapter, info) = await factory.ResolveAsync(ep, ct);
                     var loaded = info.Companies.FirstOrDefault(c => c.Guid == companyGuid);
                     if (loaded != null)
@@ -81,6 +83,7 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
         var assign = config.Companies.FirstOrDefault(c => c.CompanyGuid == companyGuid)
             ?? throw new CompanyException("COMPANY_NOT_ASSIGNED", "Company is not assigned to this connector.");
         policy.EnsureHost(assign.Endpoint);
+        factory.EnsureReadAvailable(assign.Endpoint);
         var (adapter2, info2) = await factory.ResolveAsync(assign.Endpoint, ct);
         var loaded2 = info2.Companies.FirstOrDefault(c => c.Guid == assign.CompanyGuid)
             ?? throw new CompanyException("COMPANY_NOT_LOADED", $"Company '{assign.CompanyName}' is not open in Tally.");
@@ -99,6 +102,7 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
                 try
                 {
                     policy.EnsureHost(ep);
+                    factory.EnsureReadAvailable(ep);
                     var (adapter, info) = await factory.ResolveAsync(ep, ct);
                     var loaded = info.Companies.FirstOrDefault(c => c.Guid == companyGuid);
                     if (loaded != null) return await adapter.ListLedgerGroupsAsync(ep, loaded.Name, ct);
@@ -112,6 +116,7 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
         var assign = config.Companies.FirstOrDefault(c => c.CompanyGuid == companyGuid)
             ?? throw new CompanyException("COMPANY_NOT_ASSIGNED", "Company is not assigned to this connector.");
         policy.EnsureHost(assign.Endpoint);
+        factory.EnsureReadAvailable(assign.Endpoint);
         var (adapter2, info2) = await factory.ResolveAsync(assign.Endpoint, ct);
         var loaded2 = info2.Companies.FirstOrDefault(c => c.Guid == assign.CompanyGuid)
             ?? throw new CompanyException("COMPANY_NOT_LOADED", $"Company '{assign.CompanyName}' is not open in Tally.");
@@ -139,6 +144,7 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
                 try
                 {
                     policy.EnsureHost(ep);
+                    factory.EnsureReadAvailable(ep);
                     var (adapter, info) = await factory.ResolveAsync(ep, ct);
                     var loaded = info.Companies.FirstOrDefault(c => c.Guid == companyGuid);
                     if (loaded != null) return (adapter, ep, loaded.Name);
@@ -151,6 +157,7 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
         var assign = config.Companies.FirstOrDefault(c => c.CompanyGuid == companyGuid)
             ?? throw new CompanyException("COMPANY_NOT_ASSIGNED", "Company is not assigned to this connector.");
         policy.EnsureHost(assign.Endpoint);
+        factory.EnsureReadAvailable(assign.Endpoint);
         var (adapter2, info2) = await factory.ResolveAsync(assign.Endpoint, ct);
         var loaded2 = info2.Companies.FirstOrDefault(c => c.Guid == assign.CompanyGuid)
             ?? throw new CompanyException("COMPANY_NOT_LOADED", $"Company '{assign.CompanyName}' is not open in Tally.");
@@ -164,7 +171,8 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
         var info = MasterKinds.Find(kind) ?? throw new ValidationException("QUERY_INVALID", $"Unknown master kind '{kind}'.");
         if (from > to) throw new ValidationException("QUERY_INVALID", "'from' must not be after 'to'.");
         var (adapter, ep, name) = await ResolveCompanyAsync(companyGuid, ct);
-        return await adapter.ListMastersAsync(ep, name, info, from, to, ct);
+        try { return await adapter.ListMastersAsync(ep, name, info, from, to, ct); }
+        catch (OperationCanceledException) { factory.RecordReadTimeout(ep); throw; }
     }
 
     public async Task<VoucherPage> ListVouchersAsync(string companyGuid, VoucherListQuery q, int limit, int offset, CancellationToken ct)
@@ -187,11 +195,20 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
             // Summary lists avoid exporting allocations and inventory batches. Only fetch compact
             // ledger/stock names when the caller needs to filter by one of those fields.
             var includeFilterLines = !q.IncludeEntries && (q.Ledger != null || q.StockItem != null);
-            var rows = await adapter.ListVoucherDetailsAsync(
-                ep, name, q with { IncludeFilterLines = includeFilterLines }, ct);
-            if (!q.IncludeEntries && !includeFilterLines && rows.Any(v => v.Total is null))
+            IReadOnlyList<VoucherDetail> rows;
+            try
             {
-                rows = await adapter.ListVoucherDetailsAsync(ep, name, q with { IncludeEntries = true }, ct);
+                rows = await adapter.ListVoucherDetailsAsync(
+                    ep, name, q with { IncludeFilterLines = includeFilterLines }, ct);
+                if (!q.IncludeEntries && !includeFilterLines && rows.Any(v => v.Total is null))
+                {
+                    rows = await adapter.ListVoucherDetailsAsync(ep, name, q with { IncludeEntries = true }, ct);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                factory.RecordReadTimeout(ep);
+                throw;
             }
 
             bool Eq(string a, string? b) => string.Equals(a.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);

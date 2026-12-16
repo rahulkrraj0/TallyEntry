@@ -147,15 +147,27 @@ def process_statement(
     if size > max_upload_bytes:
         raise ValueError(f"File exceeds the {max_upload_bytes // (1024 * 1024)} MB upload limit.")
 
-    detected = bank_key.upper() if bank_key else None
-    if detected and detected not in legacy_engine.BANK_CONFIGS:
-        raise ValueError(f"Unsupported bank key: {detected}")
-    if not detected and path.suffix.lower() == ".pdf":
-        detected = legacy_engine.detect_bank_from_pdf(path, pdf_password=pdf_password)
+    selected_bank = bank_key.upper() if bank_key else None
+    if selected_bank and selected_bank not in legacy_engine.BANK_CONFIGS:
+        raise ValueError(f"Unsupported bank key: {selected_bank}")
+    detected_from_pdf = (
+        legacy_engine.detect_bank_from_pdf(path, pdf_password=pdf_password)
+        if path.suffix.lower() == ".pdf"
+        else None
+    )
+    detected = detected_from_pdf or selected_bank
     if not detected:
         raise ValueError("Could not identify the bank. Supply a supported bank key explicitly.")
 
     config = legacy_engine.BANK_CONFIGS[detected]
+    warnings: list[str] = []
+    if selected_bank and detected_from_pdf and selected_bank != detected_from_pdf:
+        selected_label = legacy_engine.BANK_CONFIGS[selected_bank].get("label", selected_bank)
+        detected_label = config.get("label", detected)
+        warnings.append(
+            f"The selected bank ({selected_label}) did not match the PDF issuer ({detected_label}); "
+            f"the statement was processed as {detected_label}."
+        )
     account_number = legacy_engine.extract_bank_account_number(file_path, pdf_password=pdf_password)
     # The legacy parser uses floats internally. Convert to Decimal at the
     # application boundary; financial values in the API are serialized as strings.
@@ -163,7 +175,6 @@ def process_statement(
         str(path), config, progress_callback=progress_callback, pdf_password=pdf_password
     )
     transactions = [_validate_transaction(item, i) for i, item in enumerate(raw_transactions)]
-    warnings: list[str] = []
     if not transactions:
         warnings.append("No transactions were extracted. Check the statement format or bank selection.")
     if any(t.confidence_status == "needs_review" for t in transactions):

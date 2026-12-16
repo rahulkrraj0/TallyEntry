@@ -1,7 +1,7 @@
 # TallyEntry Bridge (core + smoke tests)
 
 BCL-only .NET 8 library implementing the Bridge features that TallyConnector does not provide.
-Run: `dotnet run --project tests/TallyEntry.Bridge.SmokeTests`  (93 checks, exit code 0 = all pass)
+Run: `dotnet run --project tests/TallyEntry.Bridge.SmokeTests`  (162 checks, exit code 0 = all pass)
 
 ## Implemented (src/TallyEntry.Bridge.Core)
 | File | Feature |
@@ -23,8 +23,8 @@ Run: `dotnet run --project tests/TallyEntry.Bridge.SmokeTests`  (93 checks, exit
 - WiX installer and tray icon are not included. `TallyEntryBridge-Setup.exe` is a Windows Forms
   setup/manager that installs the Bridge service, edits cloud/Tally settings, and shows endpoint status.
   (the Windows service host is: see "Host and Windows service" below).
-- Inventory (stock item) vouchers, GST-registration details and the Prime 7 native JSON adapter are not implemented. Party-ledger flag,
-  bill allocations (new reference) and tax-as-ledger-lines are implemented but, like everything else, unverified against real Tally.
+- Inventory vouchers with stock-item accounting allocations are implemented. GST-registration details and the Prime 7 native JSON adapter are not implemented. Party-ledger flags,
+  bill allocations (new reference) and tax-as-ledger-lines are supported; voucher import is covered by the MockTally smoke suite but remains unverified against a live Tally company.
 
 ## Host and Windows service
 | Project | Purpose |

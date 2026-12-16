@@ -19,7 +19,7 @@ public sealed record VoucherBillAllocation(string Name, string BillType, decimal
 public sealed record InventoryEntry(string StockItem, string Godown, decimal Quantity, string Unit, decimal Rate, decimal Amount, bool IsInward,
                                     string BatchName = "");
 public sealed record VoucherInventoryLine(string StockItem, string Godown, decimal Quantity, string Unit, decimal Rate, decimal Amount, bool IsInward,
-                                          string BatchName = "");
+                                          string BatchName = "", string? AccountingLedger = null);
 public sealed record VoucherDetail(string Guid, string MasterId, string VoucherType, string Number, string Date, string Reference, string Party,
                                    string Narration, bool Cancelled, bool Optional, IReadOnlyList<VoucherEntry> Entries, IReadOnlyList<InventoryEntry> Inventory,
                                    decimal? Total = null, string RemoteId = "")
@@ -77,7 +77,7 @@ public sealed record MasterMutationSpec(
     string? ProductCode = null);
 /// <summary>IsParty marks the party (debtor/creditor) line; bill allocations are only valid on that ledger line.</summary>
 public sealed record VoucherLine(string Ledger, decimal Amount, bool IsDebit, bool IsParty = false, string? BillRef = null,
-                                 IReadOnlyList<VoucherBillAllocation>? BillAllocations = null);
+                                 IReadOnlyList<VoucherBillAllocation>? BillAllocations = null, bool IsInventoryAccounting = false);
 /// <summary>Reference is the internal idempotency marker; purchase vouchers may separately set their voucher number and supplier reference.</summary>
 public sealed record VoucherSpec(string VoucherType, DateOnly Date, string Reference, string Narration, IReadOnlyList<VoucherLine> Lines,
                                  bool AutoNumber = false, string? VoucherNumber = null, string? SupplierReference = null,

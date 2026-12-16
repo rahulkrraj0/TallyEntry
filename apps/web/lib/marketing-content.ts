@@ -1,4 +1,4 @@
-export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://te.zotaro.xyz").replace(/\/+$/, "");
+export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://tallyentry.com").replace(/\/+$/, "");
 
 export interface MarketingPageData {
   title: string;

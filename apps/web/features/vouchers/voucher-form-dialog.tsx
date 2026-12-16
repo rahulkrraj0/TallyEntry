@@ -431,7 +431,7 @@ export function VoucherFormDialog({
                   </Button>
                 ) : null}
                 <div>
-                  <Input placeholder="Godown" list="v-godown-list" {...register(`inventory.${index}.godown`)} />
+                  <Input placeholder="Godown (optional)" list="v-godown-list" {...register(`inventory.${index}.godown`)} />
                   {!voucher ? (
                     <Button type="button" variant="ghost" size="sm" className="mt-1 h-auto px-1 py-0 text-xs" onClick={() => setCatalogCreateTarget({ endpoint: "godowns", index })}>
                       Create a missing godown

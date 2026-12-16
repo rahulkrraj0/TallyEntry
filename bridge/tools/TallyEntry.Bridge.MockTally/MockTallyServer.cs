@@ -334,9 +334,11 @@ public sealed class MockTallyServer : IDisposable
                 }
                 var givenNumber = v.Element("VOUCHERNUMBER")?.Value; var reference = v.Element("REFERENCE")?.Value ?? "";
                 var number = givenNumber ?? (Vouchers[company].Count(x => x.Type == type) + 1).ToString();   // auto-numbering when no number is sent
-                var entries = v.Elements("ALLLEDGERENTRIES.LIST").ToList();
-                var missing = entries.Select(e => e.Element("LEDGERNAME")?.Value ?? "").FirstOrDefault(n => !Ledgers[company].ContainsKey(n));
-                decimal sum = entries.Sum(e => decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture));
+                var entries = v.Elements().Where(e => e.Name.LocalName is "ALLLEDGERENTRIES.LIST" or "LEDGERENTRIES.LIST").ToList();
+                var accountingEntries = v.Descendants("ACCOUNTINGALLOCATIONS.LIST").ToList();
+                var allEntries = entries.Concat(accountingEntries).ToList();
+                var missing = allEntries.Select(e => e.Element("LEDGERNAME")?.Value ?? "").FirstOrDefault(n => !Ledgers[company].ContainsKey(n));
+                decimal sum = allEntries.Sum(e => decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture));
                 if (missing != null) errs.Add($"Ledger '{missing}' does not exist");
                 else if (sum != 0m) errs.Add("Voucher totals do not match");
                 else if (action == "Alter")
@@ -348,7 +350,7 @@ public sealed class MockTallyServer : IDisposable
                     else
                     {
                         var current = Vouchers[company][idx];
-                        var amount = entries.Where(e => decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture) < 0)
+                        var amount = allEntries.Where(e => decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture) < 0)
                             .Sum(e => -decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture));
                         Vouchers[company][idx] = current with {
                             Date = v.Element("DATE")?.Value ?? current.Date,
@@ -356,7 +358,7 @@ public sealed class MockTallyServer : IDisposable
                             Total = amount
                         };
                         VoucherExtras[current.Guid] = new(v.Element("PARTYLEDGERNAME")?.Value ?? "", v.Element("NARRATION")?.Value ?? "",
-                            false, false, entries.Select(e => (e.Element("LEDGERNAME")!.Value,
+                            false, false, allEntries.Select(e => (e.Element("LEDGERNAME")!.Value,
                                 decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture))).ToList());
                         altered++;
                     }
@@ -366,9 +368,12 @@ public sealed class MockTallyServer : IDisposable
                 {
                     var mid = (++_master).ToString();
                     var newGuid = Guid.NewGuid().ToString();
-                    Vouchers[company].Add(new(newGuid, mid, type, number, v.Element("DATE")?.Value ?? "", false, entries.Where(e => decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture) > 0).Sum(e => decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture)), reference, (string?)v.Attribute("REMOTEID") ?? ""));
+                    Vouchers[company].Add(new(newGuid, mid, type, number, v.Element("DATE")?.Value ?? "", false,
+                        allEntries.Where(e => decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture) > 0)
+                            .Sum(e => decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture)),
+                        reference, (string?)v.Attribute("REMOTEID") ?? ""));
                     VoucherExtras[newGuid] = new(v.Element("PARTYLEDGERNAME")?.Value ?? "", v.Element("NARRATION")?.Value ?? "", false, false,
-                        entries.Select(e => (e.Element("LEDGERNAME")!.Value, decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture))).ToList());
+                    allEntries.Select(e => (e.Element("LEDGERNAME")!.Value, decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture))).ToList());
                     created++; last = mid;
                 }
             }

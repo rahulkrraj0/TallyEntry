@@ -216,6 +216,7 @@ public static class CloudWire
             else throw new ValidationException("JOB_INVALID", "line.amount is not a decimal");
             var isDebit = l.TryGetProperty("is_debit", out var d) && d.ValueKind == JsonValueKind.True;
             var isParty = l.TryGetProperty("is_party", out var p) && p.ValueKind == JsonValueKind.True;
+            var isInventoryAccounting = l.TryGetProperty("is_inventory_accounting", out var ia) && ia.ValueKind == JsonValueKind.True;
             var allocations = new List<VoucherBillAllocation>();
             if (l.TryGetProperty("bill_allocations", out var billAllocations) && billAllocations.ValueKind == JsonValueKind.Array)
             {
@@ -225,7 +226,7 @@ public static class CloudWire
                     allocations.Add(new VoucherBillAllocation(req(allocation, "name"), req(allocation, "bill_type"), allocationAmount));
                 }
             }
-            lines.Add(new VoucherLine(req(l, "ledger"), amount, isDebit, isParty, opt(l, "bill_ref"), allocations));
+            lines.Add(new VoucherLine(req(l, "ledger"), amount, isDebit, isParty, opt(l, "bill_ref"), allocations, isInventoryAccounting));
         }
         var autoNumber = v.TryGetProperty("auto_number", out var an) && an.ValueKind == JsonValueKind.True;
         var inventory = new List<VoucherInventoryLine>();
@@ -241,7 +242,8 @@ public static class CloudWire
                     decimalField(line, "rate"),
                     decimalField(line, "amount"),
                     string.Equals(opt(line, "direction"), "in", StringComparison.OrdinalIgnoreCase),
-                    opt(line, "batch_name") ?? ""));
+                    opt(line, "batch_name") ?? "",
+                    opt(line, "accounting_ledger")));
             }
         }
         return new VoucherSpec(
@@ -557,10 +559,14 @@ public sealed class WebSocketCloudTransport : ICloudTransport, IJobSignal, IDisp
         var kind = q.TryGetProperty("query", out var k) ? k.GetString() ?? "" : "";
         string? Str(string n) => q.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
         JsonObject reply;
-        await _querySlots.WaitAsync();
+        if (!await _querySlots.WaitAsync(TimeSpan.FromSeconds(5)))
+        {
+            Fire(ws, CloudWire.QueryError(corr, kind, "TALLY_BUSY", "Tally is busy or not responding to an earlier request. Try again shortly."));
+            return;
+        }
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             reply = kind switch
             {
                 "companies" => CloudWire.QueryResult(corr, kind, new JsonObject

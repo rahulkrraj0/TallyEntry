@@ -21,13 +21,16 @@ import { FormError } from "@/features/auth/form-error";
 import { LedgerFormDialog } from "@/features/ledgers/ledger-form-dialog";
 import { useLedgerGroups, useLedgers } from "@/features/ledgers/api";
 import { CatalogMasterDialog } from "@/features/accounting/catalog-master-dialog";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { z } from "zod";
 import { describeError } from "@/lib/api/errors";
+import { apiRequest } from "@/lib/api/client";
 import type { MutationResult } from "@/lib/api/schemas";
 import { TemplateDownloadMenu } from "./template-download-menu";
 import { ImportTemplateEditor } from "@/features/import-templates/import-template-editor";
 import { useImportTemplates } from "@/features/import-templates/api";
 
+import { InvoiceOcr } from "./invoice-ocr";
 import {
   useCreateExport,
   useDeleteDocument,
@@ -39,14 +42,18 @@ import {
   type DocumentRecord,
   type ExportRequest,
   type ImportPreview,
+  type ImportVoucher,
+  type ImportVoucherEdit,
 } from "./api";
+import { findTallyUnit, type TallyUnitOption } from "./unit-matching";
+import { applyPartySelection, applySellerBuyerSelection, buildInvoicePartyOptions, counterpartyRoleLabel } from "./invoice-party";
 
-const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/+$/, "");
 const DOCUMENTS_PAGE_SIZE = 50;
 
 type MissingMaster =
   | { kind: "ledger"; name: string; parentGroup: string }
-  | { kind: "stock-item"; name: string; unit: string; productCode: string };
+  | { kind: "stock-item"; name: string; unit: string; productCode: string }
+  | { kind: "unit"; name: string };
 
 function suggestedLedgerGroup(name: string, voucherType: string): string {
   const normalized = name.toLowerCase();
@@ -68,7 +75,7 @@ function collectMissingMasters(vouchers: ImportPreview["vouchers"]): MissingMast
   const productCodes = new Map<string, Set<string>>();
   for (const voucher of vouchers) {
     for (const error of voucher.errors) {
-      const defaultLedger = error.match(/^No default ledger matched (.+) in Tally/);
+      const defaultLedger = error.match(/^No default ledger matched (.+?) (?:in Tally|for the stock item accounting allocation)/);
       if (defaultLedger) {
         const choiceText = defaultLedger[1];
         if (!choiceText) continue;
@@ -112,6 +119,16 @@ function collectMissingMasters(vouchers: ImportPreview["vouchers"]): MissingMast
           codes.add(code);
           productCodes.set(key, codes);
         }
+        continue;
+      }
+
+      const unit = error.match(/^Unit '([^']+)' does not exist in Tally/);
+      const unitName = unit?.[1];
+      if (unitName) {
+        missing.set(`unit:${unitName.toLowerCase()}`, {
+          kind: "unit",
+          name: unitName,
+        });
       }
     }
   }
@@ -174,6 +191,38 @@ function isPdfImport(document: DocumentRecord): boolean {
   return (document.kind === "pdf" || document.kind === "invoice") && /\.pdf$/i.test(document.filename);
 }
 
+function isOcrInvoiceImport(document: DocumentRecord): boolean {
+  return document.kind === "invoice" && /\.(png|jpe?g)$/i.test(document.filename) ||
+    isPdfImport(document) && document.ocr_required !== false;
+}
+
+function isInvoiceDocumentImport(document: DocumentRecord): boolean {
+  return isPdfImport(document) || document.kind === "invoice" && /\.(png|jpe?g)$/i.test(document.filename);
+}
+
+function isInvoiceSpreadsheetImport(document: DocumentRecord): boolean {
+  return document.kind === "invoice" && /\.(csv|xlsx|xls)$/i.test(document.filename);
+}
+
+function voucherEdit(voucher: ImportVoucher): ImportVoucherEdit {
+  return {
+    index: voucher.index,
+    voucher_type: voucher.voucher_type,
+    date: voucher.date,
+    reference: voucher.reference,
+    narration: voucher.narration,
+    party: voucher.party,
+    supplier_reference: voucher.supplier_reference,
+    gstin: voucher.gstin,
+    place_of_supply: voucher.place_of_supply,
+    invoice_total: voucher.invoice_total ?? null,
+    seller_name: voucher.seller_name,
+    buyer_name: voucher.buyer_name,
+    lines: voucher.lines.map((line) => ({ ...line })),
+    inventory: voucher.inventory.map((item) => ({ ...item })),
+  };
+}
+
 export function DocumentCenterView({ path }: { path: string }) {
   const { active, isPending: companiesPending, isError: companiesError } = useActiveCompany();
   const companyId = active?.id ?? null;
@@ -210,7 +259,7 @@ export function DocumentCenterView({ path }: { path: string }) {
             </Link>
             <Link href="/documents/scanner" className="rounded-lg border p-4 transition-colors hover:border-primary/50 hover:bg-muted/30">
               <span className="font-semibold">Sales or purchase invoices</span>
-              <span className="mt-1 block text-sm text-muted-foreground">Use selectable-text PDF invoices, including GST invoices. Choose Sales or Purchase when prompted. Scanned PDFs/images are stored only; OCR is not available.</span>
+              <span className="mt-1 block text-sm text-muted-foreground">Import PDF invoices, scanned PDFs/images with automatic OCR, GST 2A/2B Excel B2B invoices, or GSTR-1 CSV sales invoices as editable drafts. Notes and amended invoices need separate review.</span>
             </Link>
 
             <Link href="/documents/excel-import" className="rounded-lg border p-4 transition-colors hover:border-primary/50 hover:bg-muted/30">
@@ -249,11 +298,12 @@ export function DocumentCenterView({ path }: { path: string }) {
         onPage={setOffset}
         onSelect={setSelectedDocument}
       />
-      {selectedDocument && (selectedDocument.kind === "xml" || selectedDocument.kind === "excel" || isPdfImport(selectedDocument)) ? (
+      {selectedDocument && (selectedDocument.kind === "xml" || selectedDocument.kind === "excel" || isInvoiceDocumentImport(selectedDocument) || isInvoiceSpreadsheetImport(selectedDocument)) ? (
         <ImportPreviewPanel
           key={selectedDocument.id}
           companyId={companyId}
           document={selectedDocument}
+          onDocumentUpdate={setSelectedDocument}
           onClose={() => setSelectedDocument(null)}
         />
       ) : null}
@@ -297,6 +347,7 @@ export function VoucherImportSection({
           companyId={companyId}
           document={selectedDocument}
           defaultPdfVoucherType={pdfVoucherType}
+          onDocumentUpdate={setSelectedDocument}
           onClose={() => setSelectedDocument(null)}
         />
       ) : null}
@@ -341,11 +392,11 @@ function UploadForm({
       : extension === "csv"
         ? ".csv"
         : extension === "xlsx"
-          ? ".xlsx"
+          ? ".xlsx,.xls"
           : kind === "excel"
-            ? ".xlsx,.csv"
+            ? ".xlsx,.xls,.csv"
           : kind === "invoice"
-            ? ".pdf,.png,.jpg,.jpeg"
+            ? ".pdf,.png,.jpg,.jpeg,.xlsx,.xls"
             : ".pdf,.png,.jpg,.jpeg,.xml,.xlsx,.csv");
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -356,7 +407,7 @@ function UploadForm({
         setFile(null);
         setInputKey((key) => key + 1);
         void queryClient.invalidateQueries({ queryKey: ["companies", companyId, "documents"] });
-        if (document.kind === "xml" || document.kind === "excel" || isPdfImport(document)) onUploaded(document);
+        if (document.kind === "xml" || document.kind === "excel" || isInvoiceDocumentImport(document) || isInvoiceSpreadsheetImport(document)) onUploaded(document);
       },
     });
   };
@@ -377,9 +428,9 @@ function UploadForm({
                   : "Upload a document")}
         </CardTitle>
         {path === "/documents/scanner" ? (
-          <CardDescription>Upload a selectable-text sales or purchase invoice PDF, including GST invoices, to preview its voucher. Scanned PDFs and images can be stored but are not OCR-processed. GST returns/GSTR files are not supported here.</CardDescription>
+          <CardDescription>Upload an invoice PDF or image. Scanned pages are read automatically, then you can review and edit the final invoice preview. You can also upload a GST 2A/2B Excel workbook for B2B Purchase drafts or a GSTR-1 CSV for B2B Sales drafts. Credit/debit notes and amended invoices are not imported.</CardDescription>
         ) : kind === "pdf" ? (
-          <CardDescription>Store PDFs privately. Selectable-text invoice PDFs can be previewed and imported; scanned PDFs and images are not OCR-processed.</CardDescription>
+          <CardDescription>Store PDFs privately. Invoice PDFs can be previewed and imported; scanned PDFs are read automatically with browser OCR.</CardDescription>
         ) : kind === "xml" || (kind === "excel" && extension !== "csv") ? (
           <CardDescription>
             {kind === "xml" ? "Upload Tally-exported voucher XML (not GST return/GSTR XML)." : "Upload a Tally voucher workbook and review the parsed vouchers before posting. Invalid vouchers are never posted."}
@@ -399,7 +450,7 @@ function UploadForm({
         ) : (
           <p className="text-xs text-muted-foreground">
             {fileAccept?.includes(".pdf")
-              ? "Upload Excel vouchers or selectable-text invoice PDFs. Scanned PDFs need OCR before import. Files are deleted after 24 hours."
+              ? "Upload Excel vouchers or invoice PDFs; scanned pages are read automatically. Files are deleted after 24 hours."
               : "Upload and review vouchers from Excel. Files are deleted after 24 hours."}
           </p>
         )}
@@ -429,7 +480,7 @@ function UploadForm({
               kind="invoice"
               fileAccept={fileAccept?.includes(".pdf")
                 ? fileAccept
-                : kind === "invoice" || path === "/documents/pdf" ? ".pdf" : ".csv,.xlsx"}
+                : kind === "invoice" ? ".pdf,.xlsx,.xls,.csv" : path === "/documents/pdf" ? ".pdf" : ".csv,.xlsx,.xls"}
             />
           ) : null}
         </form>
@@ -566,8 +617,8 @@ function DocumentList({
                 </thead>
                 <tbody className="divide-y">
                   {list.data.items.map((document) => {
-                    const downloadUrl = `${API_URL}/api/v1/companies/${companyId}/documents/${document.id}/download`;
-                    const importable = document.kind === "xml" || document.kind === "excel" || isPdfImport(document);
+                    const downloadUrl = `/api/v1/companies/${companyId}/documents/${document.id}/download`;
+                    const importable = document.kind === "xml" || document.kind === "excel" || isInvoiceDocumentImport(document) || isInvoiceSpreadsheetImport(document);
                     return (
                       <tr key={document.id} className={selected?.id === document.id ? "bg-accent/30" : ""}>
                         <td className="max-w-72 px-3 py-3">
@@ -697,26 +748,34 @@ function ImportPreviewPanel({
   companyId,
   document,
   defaultPdfVoucherType,
+  onDocumentUpdate,
   onClose,
 }: {
   companyId: string;
   document: DocumentRecord;
   defaultPdfVoucherType?: "Sales" | "Purchase";
+  onDocumentUpdate: (document: DocumentRecord) => void;
   onClose: () => void;
 }) {
   const [checkTally, setCheckTally] = useState(false);
   const [sourceCompanyGstin, setSourceCompanyGstin] = useState("");
   const [targetCompanyId, setTargetCompanyId] = useState("");
   const [salesPartyLedger, setSalesPartyLedger] = useState("");
-  const [pdfVoucherType, setPdfVoucherType] = useState(defaultPdfVoucherType ?? "");
+  const [invoiceVoucherType, setInvoiceVoucherType] = useState(defaultPdfVoucherType ?? "");
   const [templateId, setTemplateId] = useState("");
+  const [voucherEdits, setVoucherEdits] = useState<Record<number, ImportVoucherEdit>>({});
+  const [previewVoucherEdits, setPreviewVoucherEdits] = useState<ImportVoucherEdit[] | undefined>();
+  const [editsPending, setEditsPending] = useState(false);
+  const [editingVouchers, setEditingVouchers] = useState<Record<number, boolean>>({});
+  const isEditingAnyVoucher = Object.values(editingVouchers).some(Boolean);
   const templates = useImportTemplates(companyId, "invoice");
-  const fileFormat = /\.pdf$/i.test(document.filename) ? "pdf" : "spreadsheet";
+  const fileFormat = /\.(pdf|png|jpe?g)$/i.test(document.filename) ? "pdf" : "spreadsheet";
   const matchingTemplates = useMemo(
     () => templates.data?.filter((template) => template.file_format === fileFormat) ?? [],
     [templates.data, fileFormat],
   );
-  const pdfImport = isPdfImport(document);
+  const invoiceDocument = isInvoiceDocumentImport(document);
+  const ocrImport = isOcrInvoiceImport(document);
   const companies = useCompanies();
   const sourceCompanyTarget = companies.data?.find((company) => company.id === companyId);
   const compatibleCompanies = useMemo(() => (companies.data ?? []).filter((company) =>
@@ -726,21 +785,95 @@ function ImportPreviewPanel({
     targetCompanyId: targetCompanyId || companyId,
     sourceCompanyGstin: sourceCompanyGstin || undefined,
     salesPartyLedger: salesPartyLedger || undefined,
-    voucherType: pdfImport ? pdfVoucherType || undefined : undefined,
+    voucherType: invoiceDocument ? invoiceVoucherType || undefined : undefined,
     templateId: templateId || undefined,
+    vouchers: previewVoucherEdits,
+    enabled: !ocrImport || document.ocr_ready,
   });
   const post = usePostDocumentImport(companyId, document.id);
-  const targetLedgers = useLedgers(targetCompanyId || companyId);
-  const ledgerGroups = useLedgerGroups(companyId);
+  const masterCompanyId = targetCompanyId || companyId;
+  const targetLedgers = useLedgers(masterCompanyId);
+  const ledgerGroups = useLedgerGroups(masterCompanyId);
+  const stockItems = useQuery({
+    queryKey: ["companies", masterCompanyId, "stock-items"],
+    enabled: Boolean(masterCompanyId) && isEditingAnyVoucher,
+    queryFn: ({ signal }) => apiRequest(
+      `/companies/${masterCompanyId}/stock-items?limit=1000`,
+      z.object({ items: z.array(z.object({ name: z.string(), unit: z.string().optional() })) }),
+      { signal },
+    ),
+  });
+  const units = useQuery({
+    queryKey: ["companies", masterCompanyId, "units"],
+    enabled: Boolean(masterCompanyId) && isEditingAnyVoucher,
+    queryFn: ({ signal }) => apiRequest(
+      `/companies/${masterCompanyId}/units?limit=1000`,
+      z.object({ items: z.array(z.object({ name: z.string(), original_name: z.string().optional() })) }),
+      { signal },
+    ),
+  });
   const [confirmPost, setConfirmPost] = useState(false);
-  const [ledgerToCreate, setLedgerToCreate] = useState<Extract<MissingMaster, { kind: "ledger" }> | null>(null);
-  const [stockItemToCreate, setStockItemToCreate] = useState<Extract<MissingMaster, { kind: "stock-item" }> | null>(null);
+  const [ledgerToCreate, setLedgerToCreate] = useState<
+    (Extract<MissingMaster, { kind: "ledger" }> & { voucher?: ImportVoucher; lineIndex?: number }) | null
+  >(null);
+  const [stockItemToCreate, setStockItemToCreate] = useState<
+    (Extract<MissingMaster, { kind: "stock-item" }> & { voucher?: ImportVoucher; inventoryIndex?: number }) | null
+  >(null);
+  const [unitToCreate, setUnitToCreate] = useState<{ voucher?: ImportVoucher; index?: number; name: string } | null>(null);
   const [masterFeedback, setMasterFeedback] = useState<string | null>(null);
   const data = preview.data;
+  const visibleVouchers = data?.vouchers.map((base) => {
+    const edit = voucherEdits[base.index];
+    return edit ? { ...base, ...edit, errors: base.errors, total: base.total, posting: base.posting } : base;
+  });
   const sourceCompanies = data?.source_companies ?? [];
   const selectedSource = sourceCompanies.find((source) => source.gstin === sourceCompanyGstin);
   const selectedTarget = compatibleCompanies.find((company) => company.id === (targetCompanyId || companyId));
-  const missingMasters = data?.checked_against_tally ? collectMissingMasters(data.vouchers) : [];
+  const missingMasters = data?.checked_against_tally ? collectMissingMasters(visibleVouchers ?? []) : [];
+  const missingLedgers = missingMasters.filter((master) => master.kind === "ledger");
+
+  useEffect(() => {
+    setVoucherEdits({});
+    setPreviewVoucherEdits(undefined);
+    setEditsPending(false);
+    setEditingVouchers({});
+    setCheckTally(false);
+  }, [document.id]);
+
+  function updateVoucher(voucher: ImportVoucher, update: (current: ImportVoucherEdit) => ImportVoucherEdit) {
+    const current = voucherEdits[voucher.index] ?? voucherEdit(voucher);
+    setVoucherEdits((edits) => ({ ...edits, [voucher.index]: update(current) }));
+    setEditsPending(true);
+    setCheckTally(false);
+  }
+
+  function selectVoucherParty(voucher: ImportVoucher, selectedParty: string) {
+    const current = voucherEdits[voucher.index] ?? voucherEdit(voucher);
+    const updated = applyPartySelection(current, voucher, selectedParty);
+    const nextEdits = { ...voucherEdits, [voucher.index]: updated };
+    setVoucherEdits(nextEdits);
+    if (editingVouchers[voucher.index]) {
+      setEditsPending(true);
+      setCheckTally(false);
+    } else {
+      setPreviewVoucherEdits(Object.values(nextEdits));
+      setEditsPending(false);
+    }
+  }
+
+  function selectSellerOrBuyer(voucher: ImportVoucher, role: "seller" | "buyer", selectedName: string) {
+    const current = voucherEdits[voucher.index] ?? voucherEdit(voucher);
+    const updated = applySellerBuyerSelection(current, voucher, role, selectedName);
+    const nextEdits = { ...voucherEdits, [voucher.index]: updated };
+    setVoucherEdits(nextEdits);
+    if (editingVouchers[voucher.index]) {
+      setEditsPending(true);
+      setCheckTally(false);
+    } else {
+      setPreviewVoucherEdits(Object.values(nextEdits));
+      setEditsPending(false);
+    }
+  }
 
   useEffect(() => {
     if (templateId && !matchingTemplates.some((template) => template.id === templateId)) {
@@ -783,24 +916,28 @@ function ImportPreviewPanel({
           <CardDescription>Review parsed voucher lines carefully. Only valid vouchers can be sent to Tally.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {ocrImport ? <InvoiceOcr companyId={companyId} document={document} onSaved={onDocumentUpdate} /> : null}
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
               onClick={() => setCheckTally(true)}
-              disabled={preview.isFetching || (sourceCompanies.length > 0 && !targetCompanyId)}
+              disabled={(ocrImport && !document.ocr_ready) || preview.isFetching || (sourceCompanies.length > 0 && !targetCompanyId)}
             >
-              {preview.isFetching ? "Checking against Tally…" : checkTally ? "Refresh Tally check" : "Check ledgers against Tally"}
+              {preview.isFetching ? "Checking against Tally…" : checkTally ? "Refresh Tally check" : "Check all ledgers in Tally"}
             </Button>
             <Button variant="ghost" onClick={onClose}>Close preview</Button>
           </div>
-          {pdfImport ? (
+          {invoiceDocument ? (
             <label className="grid max-w-xl gap-1 text-sm">
               Import this invoice as
               <select
                 className="h-9 rounded-md border border-input bg-background px-3"
-                value={pdfVoucherType}
+                value={invoiceVoucherType}
                 onChange={(event) => {
-                  setPdfVoucherType(event.target.value);
+                  setInvoiceVoucherType(event.target.value);
+                  setVoucherEdits({});
+                  setPreviewVoucherEdits(undefined);
+                  setEditingVouchers({});
                   setCheckTally(false);
                 }}
               >
@@ -821,6 +958,9 @@ function ImportPreviewPanel({
                 value={templateId}
                 onChange={(event) => {
                   setTemplateId(event.target.value);
+                  setVoucherEdits({});
+                  setPreviewVoucherEdits(undefined);
+                  setEditingVouchers({});
                   setCheckTally(false);
                 }}
               >
@@ -892,24 +1032,26 @@ function ImportPreviewPanel({
                     You selected a different existing Tally company. The workbook business will be mapped to {selectedTarget.display_name || selectedTarget.name}; no company will be created automatically.
                   </p>
                 ) : null}
-              {data?.vouchers.some((voucher) => voucher.requires_party_ledger) ? (
-                <label className="grid gap-1 text-sm md:col-span-2">
-                  B2C sales party ledger
-                  <select
-                    className="h-9 rounded-md border border-input bg-background px-3"
-                    value={salesPartyLedger}
-                    onChange={(event) => { setSalesPartyLedger(event.target.value); setCheckTally(false); }}
-                    disabled={targetLedgers.isPending || targetLedgers.isError}
-                  >
-                    <option value="">Select a Tally party ledger</option>
-                    {(targetLedgers.data?.ledgers ?? []).map((ledger) => (
-                      <option key={ledger.id} value={ledger.name}>{ledger.name}</option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              {targetLedgers.isError && selectedSource && targetCompanyId ? (
-                <p role="alert" className="text-sm text-destructive md:col-span-2">Could not load ledgers from the selected Tally company.</p>
+            </section>
+          ) : null}
+          {data?.vouchers.some((voucher) => voucher.requires_party_ledger) ? (
+            <section className="grid gap-2 rounded-md border p-3" aria-label="B2C sales party ledger">
+              <label className="grid gap-1 text-sm">
+                B2C sales party ledger
+                <select
+                  className="h-9 rounded-md border border-input bg-background px-3"
+                  value={salesPartyLedger}
+                  onChange={(event) => { setSalesPartyLedger(event.target.value); setCheckTally(false); }}
+                  disabled={targetLedgers.isPending || targetLedgers.isError}
+                >
+                  <option value="">Select a Tally party ledger</option>
+                  {(targetLedgers.data?.ledgers ?? []).map((ledger) => (
+                    <option key={ledger.id} value={ledger.name}>{ledger.name}</option>
+                  ))}
+                </select>
+              </label>
+              {targetLedgers.isError ? (
+                <p role="alert" className="text-sm text-destructive">Could not load ledgers from the selected Tally company.</p>
               ) : null}
             </section>
           ) : null}
@@ -917,6 +1059,7 @@ function ImportPreviewPanel({
           {preview.isError ? <ErrorState error={preview.error} onRetry={() => void preview.refetch()} /> : null}
           {data ? (
             <>
+              <p className="text-sm text-muted-foreground">Review the invoice preview. Changes stay here until you click Done editing or Post to Tally.</p>
               <div className="flex flex-wrap gap-2 text-sm">
                 <Badge variant="success">{data.valid_count} valid</Badge>
                 <Badge variant={data.error_count ? "destructive" : "neutral"}>{data.error_count} with errors</Badge>
@@ -924,11 +1067,32 @@ function ImportPreviewPanel({
                 {data.checked_against_tally ? <Badge variant="primary">Checked against Tally</Badge> : null}
               </div>
               {data.warnings.map((warning) => <p key={warning} className="text-sm text-warning">{warning}</p>)}
+              {isEditingAnyVoucher && (targetLedgers.isError || stockItems.isError || units.isError) ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 p-3">
+                  <p role="alert" className="text-sm text-destructive">Could not load ledger, stock-item, or unit choices from the selected Tally company.</p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={targetLedgers.isFetching || stockItems.isFetching || units.isFetching}
+                    onClick={() => {
+                      void targetLedgers.refetch();
+                      void stockItems.refetch();
+                      void units.refetch();
+                    }}
+                  >
+                    Retry choices
+                  </Button>
+                </div>
+              ) : null}
               {masterFeedback ? <p role="status" className="text-sm text-muted-foreground">{masterFeedback}</p> : null}
+              {data.checked_against_tally && !missingLedgers.length ? (
+                <p role="status" className="text-sm text-success">All voucher ledger names were found in Tally.</p>
+              ) : null}
               {missingMasters.length ? (
                 <section className="rounded-md border border-warning/40 bg-warning/5 p-3" aria-label="Create missing Tally masters">
                   <h3 className="text-sm font-medium">Create missing masters in Tally</h3>
-                  <p className="mt-1 text-xs text-muted-foreground">Choose a missing ledger or stock item to create. Review its group and unit before saving.</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Create each missing ledger or stock item, reviewing its group and unit before saving.</p>
                   <ul className="mt-3 grid gap-2 sm:grid-cols-2">
                     {missingMasters.map((master) => (
                       <li key={`${master.kind}:${master.name}`} className="flex flex-wrap items-center justify-between gap-2 rounded border bg-card p-2 text-sm">
@@ -939,52 +1103,444 @@ function ImportPreviewPanel({
                           onClick={() => {
                             setMasterFeedback(null);
                             if (master.kind === "ledger") setLedgerToCreate(master);
-                            else setStockItemToCreate(master);
+                            else if (master.kind === "stock-item") setStockItemToCreate(master);
+                            else setUnitToCreate({ name: master.name });
                           }}
                         >
-                          Create {master.kind === "ledger" ? "ledger" : "stock item"}
+                          Create {master.kind === "ledger" ? "ledger" : master.kind === "stock-item" ? "stock item" : "unit"}
                         </Button>
                       </li>
                     ))}
                   </ul>
                 </section>
               ) : null}
-              {data.vouchers.length ? (
+              {visibleVouchers?.length ? (
                 <div className="max-h-[28rem] space-y-3 overflow-y-auto">
-                  {data.vouchers.map((voucher) => (
+                  {visibleVouchers.map((voucher) => (
                     <div key={voucher.index} className="rounded-md border p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-sm font-medium">{voucher.voucher_type} · {voucher.reference} · {voucher.date ?? "No date"}</p>
-                        <Badge variant={voucher.errors.length ? "destructive" : voucher.posting?.status === "SUCCEEDED" ? "success" : "neutral"}>
-                          {voucher.posting?.status ?? (voucher.errors.length ? "Needs review" : "Ready")}
-                        </Badge>
+                        <div className="min-w-0 flex-1">
+                          <p className="break-words text-sm font-medium">
+                            {voucher.voucher_type || "Voucher"} · {voucher.reference || "No invoice number"} · {voucher.date || "Date missing"}
+                          </p>
+                          <p className="mt-1 break-words text-sm text-muted-foreground">
+                            {voucher.party || "Party not detected"}
+                            {voucher.narration ? ` · ${voucher.narration}` : ""}
+                            {" · Invoice total "}{voucher.invoice_total ?? voucher.total}
+                            {" · Voucher debits "}{voucher.total}
+                          </p>
+                          {voucher.seller_name || voucher.buyer_name ? (
+                            <p className="mt-1 break-words text-xs text-muted-foreground">
+                              Seller: {voucher.seller_name || "Not detected"}
+                              {" · "}
+                              Buyer: {voucher.buyer_name || "Not detected"}
+                            </p>
+                          ) : null}
+                          {voucher.gstin || voucher.place_of_supply ? (
+                            <p className="mt-1 break-words text-sm text-muted-foreground">
+                              {voucher.gstin ? `GSTIN ${voucher.gstin}` : ""}
+                              {voucher.gstin && voucher.place_of_supply ? " · " : ""}
+                              {voucher.place_of_supply ? `Place of supply ${voucher.place_of_supply}` : ""}
+                            </p>
+                          ) : null}
+                          {invoiceDocument || voucher.seller_name || voucher.buyer_name || ["sales", "purchase"].includes(voucher.voucher_type.toLowerCase()) ? (() => {
+                            const roleLabel = counterpartyRoleLabel(voucher.voucher_type);
+                            const sellerValue = voucher.seller_name || (roleLabel === "Seller" ? voucher.party : "");
+                            const buyerValue = voucher.buyer_name || (roleLabel === "Buyer" ? voucher.party : "");
+                            const partyOptions = buildInvoicePartyOptions(
+                              voucher,
+                              targetLedgers.data?.ledgers,
+                              [sellerValue, buyerValue, selectedTarget?.name ?? ""].filter(Boolean),
+                            );
+                            const isLocked = Boolean(
+                              voucher.posting && ["QUEUED", "SENT", "ACCEPTED", "SUCCEEDED", "UNCERTAIN"].includes(voucher.posting.status),
+                            );
+                            const partyMissingInTally = Boolean(
+                              targetLedgers.data &&
+                              (!voucher.party || !targetLedgers.data.ledgers.some((ledger) =>
+                                ledger.name.toLowerCase() === voucher.party.toLowerCase(),
+                              )),
+                            );
+                            return (
+                              <div className="mt-2 space-y-2">
+                                <div className="grid gap-2 sm:grid-cols-2">
+                                  <label className="grid gap-1 text-xs text-muted-foreground">
+                                    <span>
+                                      Seller {roleLabel === "Seller" ? "(Tally party ledger)" : "(issuer)"}
+                                    </span>
+                                    <select
+                                      aria-label={`Voucher ${voucher.index} seller`}
+                                      className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+                                      value={sellerValue}
+                                      disabled={isLocked || targetLedgers.isError}
+                                      onChange={(event) => selectSellerOrBuyer(voucher, "seller", event.target.value)}
+                                    >
+                                      <option value="">Select seller</option>
+                                      {partyOptions.map((option) => (
+                                        <option key={option.value} value={option.value}>{option.label}</option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                  <label className="grid gap-1 text-xs text-muted-foreground">
+                                    <span>
+                                      Buyer {roleLabel === "Buyer" ? "(Tally party ledger)" : "(recipient)"}
+                                    </span>
+                                    <select
+                                      aria-label={`Voucher ${voucher.index} buyer`}
+                                      className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+                                      value={buyerValue}
+                                      disabled={isLocked || targetLedgers.isError}
+                                      onChange={(event) => selectSellerOrBuyer(voucher, "buyer", event.target.value)}
+                                    >
+                                      <option value="">Select buyer</option>
+                                      {partyOptions.map((option) => (
+                                        <option key={option.value} value={option.value}>{option.label}</option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                </div>
+                                {partyMissingInTally ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={isLocked}
+                                    onClick={() => setLedgerToCreate({
+                                      kind: "ledger",
+                                      name: voucher.party,
+                                      parentGroup: suggestedLedgerGroup(voucher.party, voucher.voucher_type),
+                                      voucher,
+                                    })}
+                                  >
+                                    {voucher.party ? `Create “${voucher.party}” in Tally` : `Create ${roleLabel.toLowerCase()} ledger`}
+                                  </Button>
+                                ) : null}
+                              </div>
+                            );
+                          })() : null}
+                        </div>
+                        <div className="flex shrink-0 flex-col items-end gap-2">
+                          <Badge variant={voucher.errors.length ? "destructive" : voucher.posting?.status === "SUCCEEDED" ? "success" : "neutral"}>
+                            {voucher.posting?.status ?? (voucher.errors.length ? "Needs review" : "Ready")}
+                          </Badge>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            aria-pressed={Boolean(editingVouchers[voucher.index])}
+                            onClick={() => {
+                              if (editingVouchers[voucher.index] && editsPending) {
+                                setPreviewVoucherEdits(Object.values(voucherEdits));
+                                setEditsPending(false);
+                                setCheckTally(false);
+                              }
+                              setEditingVouchers((current) => ({
+                                ...current,
+                                [voucher.index]: !current[voucher.index],
+                              }));
+                            }}
+                          >
+                            {editingVouchers[voucher.index] ? "Done editing" : "Edit"}
+                          </Button>
+                        </div>
                       </div>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {voucher.party ? `${voucher.party} · ` : ""}{voucher.narration || "No narration"} ·
-                        {voucher.invoice_total !== undefined && voucher.invoice_total !== null
-                          ? ` Invoice total ${voucher.invoice_total} · Voucher debits ${voucher.total}`
-                          : ` Total ${voucher.total}`}
-                      </p>
-                      {voucher.gstin || voucher.place_of_supply || voucher.original_reference ? (
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {voucher.gstin ? `GSTIN ${voucher.gstin} · ` : ""}
-                          {voucher.place_of_supply ? `${voucher.place_of_supply} · ` : ""}
-                          {voucher.original_reference ? `Original invoice ${voucher.original_reference}${voucher.original_date ? ` (${voucher.original_date})` : ""}` : ""}
-                        </p>
+                      {editingVouchers[voucher.index] ? (
+                        <fieldset
+                          className="mt-3 grid gap-3 sm:grid-cols-2"
+                          disabled={Boolean(voucher.posting && ["QUEUED", "SENT", "ACCEPTED", "SUCCEEDED", "UNCERTAIN"].includes(voucher.posting.status))}
+                        >
+                          <label className="grid gap-1 text-xs text-muted-foreground">
+                            Voucher type
+                            <Input value={voucher.voucher_type} onChange={(event) => updateVoucher(voucher, (current) => ({ ...current, voucher_type: event.target.value }))} />
+                          </label>
+                          <label className="grid gap-1 text-xs text-muted-foreground">
+                            Invoice date
+                            <Input type="date" value={voucher.date ?? ""} onChange={(event) => updateVoucher(voucher, (current) => ({ ...current, date: event.target.value || null }))} />
+                          </label>
+                          <label className="grid gap-1 text-xs text-muted-foreground">
+                            Invoice number
+                            <Input value={voucher.reference} onChange={(event) => updateVoucher(voucher, (current) => ({ ...current, reference: event.target.value }))} />
+                          </label>
+                          <label className="grid gap-1 text-xs text-muted-foreground">
+                            Party
+                            <Input value={voucher.party} onChange={(event) => updateVoucher(voucher, (current) => ({ ...current, party: event.target.value }))} />
+                          </label>
+                          <label className="grid gap-1 text-xs text-muted-foreground">
+                            Narration
+                            <Input value={voucher.narration} onChange={(event) => updateVoucher(voucher, (current) => ({ ...current, narration: event.target.value }))} />
+                          </label>
+                          <label className="grid gap-1 text-xs text-muted-foreground">
+                            GSTIN
+                            <Input value={voucher.gstin} onChange={(event) => updateVoucher(voucher, (current) => ({ ...current, gstin: event.target.value }))} />
+                          </label>
+                          <label className="grid gap-1 text-xs text-muted-foreground">
+                            Place of supply
+                            <Input value={voucher.place_of_supply} onChange={(event) => updateVoucher(voucher, (current) => ({ ...current, place_of_supply: event.target.value }))} />
+                          </label>
+                          <label className="grid gap-1 text-xs text-muted-foreground">
+                            Invoice total
+                            <Input
+                              type="number"
+                              step="0.01"
+                              value={voucher.invoice_total ?? ""}
+                              onChange={(event) => updateVoucher(voucher, (current) => ({
+                                ...current,
+                                invoice_total: event.target.value === "" ? null : event.target.value,
+                              }))}
+                            />
+                          </label>
+                        </fieldset>
                       ) : null}
-                      <ul className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
-                        {voucher.lines.map((line, index) => <li key={`${line.ledger}-${index}`}>{line.ledger}: {line.amount} {line.side}</li>)}
-                      </ul>
+                      <div className="mt-3 space-y-1">
+                        {editingVouchers[voucher.index] ? <h4 className="text-xs font-medium">Ledger lines</h4> : null}
+                        {editingVouchers[voucher.index] ? voucher.lines.map((line, index) => (
+                          <div key={`${line.ledger}-${index}`} className="grid gap-2 rounded border p-2 sm:grid-cols-[minmax(0,1fr)_8rem_6rem_auto]">
+                            <label className="grid gap-1 text-xs text-muted-foreground">
+                              Ledger
+                              <div className="space-y-1">
+                                <select
+                                  aria-label={`Voucher ${voucher.index} ledger ${index + 1}`}
+                                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                                  value={line.ledger}
+                                  disabled={targetLedgers.isPending || targetLedgers.isError ||
+                                    Boolean(voucher.posting && ["QUEUED", "SENT", "ACCEPTED", "SUCCEEDED", "UNCERTAIN"].includes(voucher.posting.status))}
+                                  onChange={(event) => updateVoucher(voucher, (current) => ({
+                                    ...current,
+                                    lines: current.lines.map((item, itemIndex) => itemIndex === index ? { ...item, ledger: event.target.value } : item),
+                                  }))}
+                                >
+                                  <option value="">Select a ledger</option>
+                                  {targetLedgers.data && line.ledger && !targetLedgers.data.ledgers.some((ledger) =>
+                                    ledger.name.toLowerCase() === line.ledger.toLowerCase(),
+                                  ) ? <option value={line.ledger}>{line.ledger} (not in Tally)</option> : null}
+                                  {!targetLedgers.data && line.ledger ? <option value={line.ledger}>{line.ledger}</option> : null}
+                                  {(targetLedgers.data?.ledgers ?? []).map((ledger) => (
+                                    <option key={ledger.id} value={ledger.name}>{ledger.name}</option>
+                                  ))}
+                                </select>
+                                {targetLedgers.data && (!line.ledger || !targetLedgers.data.ledgers.some((ledger) =>
+                                  ledger.name.toLowerCase() === line.ledger.toLowerCase(),
+                                )) ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-auto px-1 py-0 text-xs"
+                                    onClick={() => setLedgerToCreate({
+                                      kind: "ledger",
+                                      name: line.ledger,
+                                      parentGroup: suggestedLedgerGroup(line.ledger, voucher.voucher_type),
+                                      voucher,
+                                      lineIndex: index,
+                                    })}
+                                  >
+                                    {line.ledger ? `Create “${line.ledger}” in Tally` : "Create ledger in Tally"}
+                                  </Button>
+                                ) : null}
+                              </div>
+                            </label>
+                            <label className="grid gap-1 text-xs text-muted-foreground">
+                              Amount
+                              <Input
+                                type="number"
+                                step="0.01"
+                                value={line.amount}
+                                disabled={Boolean(voucher.posting && ["QUEUED", "SENT", "ACCEPTED", "SUCCEEDED", "UNCERTAIN"].includes(voucher.posting.status))}
+                                onChange={(event) => updateVoucher(voucher, (current) => ({
+                                  ...current,
+                                  lines: current.lines.map((item, itemIndex) => itemIndex === index ? { ...item, amount: event.target.value } : item),
+                                }))}
+                              />
+                            </label>
+                            <label className="grid gap-1 text-xs text-muted-foreground">
+                              Side
+                              <select
+                                className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                                value={line.side}
+                                disabled={Boolean(voucher.posting && ["QUEUED", "SENT", "ACCEPTED", "SUCCEEDED", "UNCERTAIN"].includes(voucher.posting.status))}
+                                onChange={(event) => updateVoucher(voucher, (current) => ({
+                                  ...current,
+                                  lines: current.lines.map((item, itemIndex) => itemIndex === index
+                                    ? { ...item, side: event.target.value === "Dr" ? "Dr" : "Cr" }
+                                    : item),
+                                }))}
+                              >
+                                <option value="Dr">Dr</option>
+                                <option value="Cr">Cr</option>
+                              </select>
+                            </label>
+                            <label className="flex items-center gap-2 self-end pb-2 text-xs">
+                              <input
+                                type="checkbox"
+                                checked={line.is_party}
+                                disabled={Boolean(voucher.posting && ["QUEUED", "SENT", "ACCEPTED", "SUCCEEDED", "UNCERTAIN"].includes(voucher.posting.status))}
+                                onChange={(event) => updateVoucher(voucher, (current) => ({
+                                  ...current,
+                                  lines: current.lines.map((item, itemIndex) => itemIndex === index ? { ...item, is_party: event.target.checked } : item),
+                                }))}
+                              />
+                              Party
+                            </label>
+                          </div>
+                        )) : voucher.lines.map((line, index) => (
+                          <p key={`${line.ledger}-${index}`} className="break-words text-sm">
+                            <span className="font-medium">{line.ledger || "—"}: </span>
+                            {line.amount} {line.side}{line.is_party ? " · Party ledger" : ""}
+                          </p>
+                        ))}
+                      </div>
                       {voucher.inventory.length ? (
-                        <ul className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
-                          {voucher.inventory.map((item, index) => (
-                            <li key={`${item.stock_item}-${index}`}>
-                              {item.stock_item}: {item.quantity} {item.unit} × {item.rate} · {item.amount}
+                        <div className="mt-3 space-y-1">
+                          {editingVouchers[voucher.index] ? <h4 className="text-xs font-medium">Inventory items</h4> : null}
+                          {editingVouchers[voucher.index] ? voucher.inventory.map((item, index) => (
+                            <div key={`${item.stock_item}-${index}`} className="grid gap-2 rounded border p-2 sm:grid-cols-3">
+                              {([
+                                ["Stock item", "stock_item"],
+                                ["Quantity", "quantity"],
+                                ["Unit", "unit"],
+                                ["Rate", "rate"],
+                                ["Amount", "amount"],
+                                ["HSN/SAC", "hsn_code"],
+                                ["GST rate", "gst_rate"],
+                                ["Additional description", "additional_description"],
+                              ] as const).map(([label, key]) => (
+                                <label key={key} className="grid gap-1 text-xs text-muted-foreground">
+                                  {label}
+                                  {key === "stock_item" ? (
+                                    <div className="space-y-1">
+                                      <select
+                                        aria-label={`Voucher ${voucher.index} item ${index + 1} ${label}`}
+                                        className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                                        value={item.stock_item}
+                                        disabled={stockItems.isPending || stockItems.isError ||
+                                          Boolean(voucher.posting && ["QUEUED", "SENT", "ACCEPTED", "SUCCEEDED", "UNCERTAIN"].includes(voucher.posting.status))}
+                                        onChange={(event) => {
+                                          const selected = stockItems.data?.items.find((stockItem) => stockItem.name === event.target.value);
+                                          const selectedUnit = selected?.unit
+                                            ? findTallyUnit(units.data?.items, selected.unit)?.name ?? selected.unit
+                                            : undefined;
+                                          updateVoucher(voucher, (current) => ({
+                                            ...current,
+                                            inventory: current.inventory.map((row, rowIndex) => rowIndex === index
+                                              ? { ...row, stock_item: event.target.value, unit: selectedUnit ?? row.unit }
+                                              : row),
+                                          }));
+                                        }}
+                                      >
+                                        <option value="">Select a stock item</option>
+                                        {stockItems.data && item.stock_item && !stockItems.data.items.some((stockItem) =>
+                                          stockItem.name.toLowerCase() === item.stock_item.toLowerCase(),
+                                        ) ? <option value={item.stock_item}>{item.stock_item} (not in Tally)</option> : null}
+                                        {!stockItems.data && item.stock_item ? <option value={item.stock_item}>{item.stock_item}</option> : null}
+                                        {(stockItems.data?.items ?? []).map((stockItem) => (
+                                          <option key={stockItem.name} value={stockItem.name}>{stockItem.name}</option>
+                                        ))}
+                                      </select>
+                                      {stockItems.data && (!item.stock_item || !stockItems.data.items.some((stockItem) =>
+                                        stockItem.name.toLowerCase() === item.stock_item.toLowerCase(),
+                                      )) ? (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="ghost"
+                                          className="h-auto px-1 py-0 text-xs"
+                                          onClick={() => setStockItemToCreate({
+                                            kind: "stock-item",
+                                            name: item.stock_item,
+                                            unit: item.unit,
+                                            productCode: item.hsn_code,
+                                            voucher,
+                                            inventoryIndex: index,
+                                          })}
+                                        >
+                                          {item.stock_item ? `Create “${item.stock_item}” in Tally` : "Create stock item in Tally"}
+                                        </Button>
+                                      ) : null}
+                                    </div>
+                                  ) : key === "unit" ? (
+                                    <div className="space-y-1">
+                                      <select
+                                        aria-label={`Voucher ${voucher.index} item ${index + 1} ${label}`}
+                                        className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                                        value={findTallyUnit(units.data?.items, item.unit)?.name ?? item.unit}
+                                        disabled={units.isPending || units.isError ||
+                                          Boolean(voucher.posting && ["QUEUED", "SENT", "ACCEPTED", "SUCCEEDED", "UNCERTAIN"].includes(voucher.posting.status))}
+                                        onChange={(event) => updateVoucher(voucher, (current) => ({
+                                          ...current,
+                                          inventory: current.inventory.map((row, rowIndex) => rowIndex === index
+                                            ? { ...row, unit: event.target.value }
+                                            : row),
+                                        }))}
+                                      >
+                                        <option value="">Select a unit</option>
+                                        {units.data && item.unit && !findTallyUnit(units.data.items, item.unit)
+                                          ? <option value={item.unit}>{item.unit} (not in Tally)</option>
+                                          : null}
+                                        {(units.data?.items ?? []).map((unit) => (
+                                          <option key={unit.name} value={unit.name}>
+                                            {unit.original_name && unit.original_name !== unit.name
+                                              ? `${unit.name} (${unit.original_name})`
+                                              : unit.name}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      {units.data && (!item.unit || !findTallyUnit(units.data.items, item.unit)) ? (
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          variant="ghost"
+                                          className="h-auto px-1 py-0 text-xs"
+                                          onClick={() => setUnitToCreate({ voucher, index, name: item.unit })}
+                                        >
+                                          {item.unit ? `Create “${item.unit}” in Tally` : "Create unit in Tally"}
+                                        </Button>
+                                      ) : null}
+                                    </div>
+                                  ) : (
+                                    <Input
+                                      aria-label={`Voucher ${voucher.index} item ${index + 1} ${label}`}
+                                      type={["quantity", "rate", "amount", "gst_rate"].includes(key) ? "number" : "text"}
+                                      step={key === "quantity" ? "0.0001" : "0.01"}
+                                      value={item[key] ?? ""}
+                                      disabled={Boolean(voucher.posting && ["QUEUED", "SENT", "ACCEPTED", "SUCCEEDED", "UNCERTAIN"].includes(voucher.posting.status))}
+                                      onChange={(event) => updateVoucher(voucher, (current) => ({
+                                        ...current,
+                                        inventory: current.inventory.map((row, rowIndex) => rowIndex === index
+                                          ? { ...row, [key]: event.target.value }
+                                          : row),
+                                      }))}
+                                    />
+                                  )}
+                                </label>
+                              ))}
+                              <label className="grid gap-1 text-xs text-muted-foreground">
+                                Direction
+                                <select
+                                  className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+                                  value={item.direction}
+                                  disabled={Boolean(voucher.posting && ["QUEUED", "SENT", "ACCEPTED", "SUCCEEDED", "UNCERTAIN"].includes(voucher.posting.status))}
+                                  onChange={(event) => updateVoucher(voucher, (current) => ({
+                                    ...current,
+                                    inventory: current.inventory.map((row, rowIndex) => rowIndex === index
+                                      ? { ...row, direction: event.target.value === "in" ? "in" : "out" }
+                                      : row),
+                                  }))}
+                                >
+                                  <option value="in">In</option>
+                                  <option value="out">Out</option>
+                                </select>
+                              </label>
+                            </div>
+                          )) : voucher.inventory.map((item, index) => (
+                            <p key={`${item.stock_item}-${index}`} className="break-words text-sm">
+                              <span className="font-medium">{item.stock_item}: </span>
+                              {item.quantity} {item.unit} × {item.rate} · {item.amount}
                               {item.hsn_code ? ` · HSN ${item.hsn_code}` : ""}
-                              {item.gst_rate !== null ? ` · GST ${item.gst_rate}%` : ""}
-                            </li>
+                              {item.gst_rate !== null && item.gst_rate !== "" ? ` · GST ${item.gst_rate}%` : ""}
+                              {item.additional_description ? ` · ${item.additional_description}` : ""}
+                            </p>
                           ))}
-                        </ul>
+                        </div>
                       ) : null}
                       {voucher.errors.map((error) => <p key={error} className="mt-1 text-xs text-destructive">{error}</p>)}
                       {voucher.posting?.error ? <p className="mt-1 text-xs text-destructive">{voucher.posting.error}</p> : null}
@@ -994,23 +1550,33 @@ function ImportPreviewPanel({
               ) : <p className="text-sm text-muted-foreground">No vouchers were found in this file.</p>}
               <Button
                 onClick={() => {
+                  if (editsPending) {
+                    setPreviewVoucherEdits(Object.values(voucherEdits));
+                    setEditsPending(false);
+                    setEditingVouchers({});
+                    setCheckTally(true);
+                    return;
+                  }
                   if (!data.checked_against_tally) {
                     setCheckTally(true);
                     return;
                   }
                   setConfirmPost(true);
                 }}
-                disabled={!data.valid_count || preview.isFetching || post.isPending ||
+                disabled={(!data.valid_count && !editsPending) || preview.isError || preview.isFetching || post.isPending ||
+                  (ocrImport && !document.ocr_ready) ||
                   (sourceCompanies.length > 0 && (!targetCompanyId || !sourceCompanyGstin ||
                     (data.vouchers.some((voucher) => voucher.requires_party_ledger) && !salesPartyLedger)))}
               >
                 {post.isPending
                   ? "Posting…"
-                  : !data.checked_against_tally
+                  : editsPending
+                    ? "Save edits & check Tally"
+                    : !data.checked_against_tally
                     ? preview.isFetching ? "Checking against Tally…" : "Check Tally to enable posting"
                     : "Post valid vouchers to Tally"}
               </Button>
-              {!data.checked_against_tally ? <p className="text-xs text-muted-foreground">This checks ledger and voucher-type names first; click again to confirm posting.</p> : null}
+              {!data.checked_against_tally ? <p className="text-xs text-muted-foreground">This checks all voucher ledger names and voucher types in Tally. Missing ledgers appear above with an option to create them.</p> : null}
               {post.isError ? <p role="alert" className="text-sm text-destructive">{describeError(post.error)}</p> : null}
               {post.isSuccess ? (
                 <p role="status" className="text-sm">
@@ -1034,13 +1600,14 @@ function ImportPreviewPanel({
           target_company_id: (sourceCompanies.length ? targetCompanyId : companyId) || undefined,
           source_company_gstin: sourceCompanyGstin || undefined,
           sales_party_ledger: salesPartyLedger || undefined,
-          voucher_type: pdfImport && pdfVoucherType ? pdfVoucherType : undefined,
+          voucher_type: invoiceDocument && invoiceVoucherType ? invoiceVoucherType : undefined,
           template_id: templateId || undefined,
+          vouchers: Object.values(voucherEdits),
         }, { onSuccess: () => setConfirmPost(false) })}
       />
       {ledgerToCreate ? (
         <LedgerFormDialog
-          companyId={companyId}
+          companyId={targetCompanyId || companyId}
           ledger={null}
           open
           groups={ledgerGroups.data?.groups ?? []}
@@ -1053,11 +1620,31 @@ function ImportPreviewPanel({
             setLedgerToCreate(null);
             onMasterResult(result, what);
           }}
+          onCreated={(name) => {
+            if (!ledgerToCreate.voucher) return;
+            if (ledgerToCreate.lineIndex === undefined) {
+              const role = counterpartyRoleLabel(ledgerToCreate.voucher.voucher_type);
+              if (role === "Seller") {
+                selectSellerOrBuyer(ledgerToCreate.voucher, "seller", name);
+              } else if (role === "Buyer") {
+                selectSellerOrBuyer(ledgerToCreate.voucher, "buyer", name);
+              } else {
+                selectVoucherParty(ledgerToCreate.voucher, name);
+              }
+              return;
+            }
+            updateVoucher(ledgerToCreate.voucher, (current) => ({
+              ...current,
+              lines: current.lines.map((line, index) =>
+                index === ledgerToCreate.lineIndex ? { ...line, ledger: name } : line,
+              ),
+            }));
+          }}
         />
       ) : null}
       {stockItemToCreate ? (
         <CatalogMasterDialog
-          companyId={companyId}
+          companyId={targetCompanyId || companyId}
           endpoint="stock-items"
           title="Stock item"
           master={null}
@@ -1069,6 +1656,41 @@ function ImportPreviewPanel({
           onResult={(result, what) => {
             setStockItemToCreate(null);
             onMasterResult(result, what);
+          }}
+          onCreated={(name) => {
+            if (!stockItemToCreate.voucher || stockItemToCreate.inventoryIndex === undefined) return;
+            updateVoucher(stockItemToCreate.voucher, (current) => ({
+              ...current,
+              inventory: current.inventory.map((item, index) =>
+                index === stockItemToCreate.inventoryIndex ? { ...item, stock_item: name } : item,
+              ),
+            }));
+          }}
+        />
+      ) : null}
+      {unitToCreate ? (
+        <CatalogMasterDialog
+          companyId={targetCompanyId || companyId}
+          endpoint="units"
+          title="Unit"
+          master={null}
+          open
+          initialName={unitToCreate.name}
+          onClose={() => setUnitToCreate(null)}
+          onResult={(result, what) => {
+            setUnitToCreate(null);
+            onMasterResult(result, what);
+          }}
+          onCreated={(name) => {
+            const targetVoucher = unitToCreate.voucher;
+            const targetIndex = unitToCreate.index;
+            if (!targetVoucher || targetIndex === undefined) return;
+            updateVoucher(targetVoucher, (current) => ({
+              ...current,
+              inventory: current.inventory.map((item, index) =>
+                index === targetIndex ? { ...item, unit: name } : item,
+              ),
+            }));
           }}
         />
       ) : null}

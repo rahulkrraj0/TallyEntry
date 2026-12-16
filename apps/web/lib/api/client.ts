@@ -3,10 +3,9 @@ import type { z } from "zod";
 import { ApiError, extractMessage, kindFromStatus, unexpectedFormatMessage } from "./errors";
 import { shouldAttemptRefresh } from "./refresh";
 
-const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/+$/, "");
 const API_PREFIX = "/api/v1";
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export interface RequestOptions {
   method?: Method;
@@ -37,7 +36,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function attemptRefresh(): Promise<boolean> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const response = await fetch(`${API_URL}${API_PREFIX}/auth/refresh`, { method: "POST", credentials: "include" });
+      const response = await fetch(`${API_PREFIX}/auth/refresh`, { method: "POST", credentials: "include" });
       if (response.ok) return true;
       // 409: another tab just rotated the refresh token. Its new cookie is shared, so try once more.
       if (response.status === 409 && attempt === 0) {
@@ -65,7 +64,7 @@ function refreshSession(): Promise<boolean> {
 async function send(path: string, { method = "GET", body, signal }: RequestOptions): Promise<{ response: Response; data: unknown }> {
   let response: Response;
   try {
-    response = await fetch(`${API_URL}${API_PREFIX}${path}`, {
+    response = await fetch(`${API_PREFIX}${path}`, {
       method,
       credentials: "include",
       signal,
@@ -87,7 +86,7 @@ async function send(path: string, { method = "GET", body, signal }: RequestOptio
 
 async function sendRaw(path: string, signal?: AbortSignal): Promise<Response> {
   try {
-    return await fetch(`${API_URL}${API_PREFIX}${path}`, {
+    return await fetch(`${API_PREFIX}${path}`, {
       credentials: "include",
       signal,
       headers: { Accept: "application/octet-stream" },

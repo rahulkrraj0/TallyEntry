@@ -118,6 +118,11 @@ public sealed class ConnectorAgent(ConnectorConfig config, ICloudTransport cloud
             var companies = new List<HeartbeatCompany>();
             foreach (var ep in config.ApprovedEndpoints)
             {
+                if (factory.IsCoolingDown(ep))
+                {
+                    instances.Add(new(ep.Host, ep.Port, "unknown", [], false));
+                    continue;
+                }
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(_tallyHeartbeatProbeTimeout);
                 try
@@ -132,6 +137,7 @@ public sealed class ConnectorAgent(ConnectorConfig config, ICloudTransport cloud
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
+                    factory.RecordReadTimeout(ep);
                     instances.Add(new(ep.Host, ep.Port, "unknown", [], false));
                 }
             }

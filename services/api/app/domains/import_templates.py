@@ -262,10 +262,13 @@ async def inspect_upload(file: UploadFile) -> InspectOut:
             sample_rows=[[str(cell or "")[:160] for cell in row] for row in rows[:5]],
             text_lines=[],
         )
-    if extension == ".xlsx":
-        if not data.startswith(b"PK\x03\x04"):
+    if extension in {".xls", ".xlsx"}:
+        if extension == ".xls" and not data.startswith((b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", b"PK\x03\x04")):
+            raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "The selected file is not a legacy Excel workbook.")
+        if extension == ".xlsx" and not data.startswith(b"PK\x03\x04"):
             raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "The selected file is not an XLSX workbook.")
-        rows = parsers._read_rows(data, name)
+        sheets = parsers._read_excel_sheets(data, name)
+        rows = sheets[0][1] if sheets else []
         header = next((row for row in rows[:30] if any(str(cell or "").strip() for cell in row)), [])
         return InspectOut(
             file_format="spreadsheet",

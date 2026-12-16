@@ -19,7 +19,7 @@ _KINDS = "|".join((*UPLOAD_KINDS, "export"))
 @router.get("/documents", response_model=s.DocumentPage, description=f"All documents. kind = {_KINDS} (PDF Uploads = pdf, Invoice Scanner = invoice, XML Import = xml, Excel Import = excel, Export History = export).")
 async def list_documents(
     kind: str | None = Query(None, pattern=f"^({_KINDS})$"), search: str | None = Query(None, max_length=200),
-    extension: str | None = Query(None, pattern="^(csv|xlsx)$", description="Filter Excel-kind files by their file extension"),
+    extension: str | None = Query(None, pattern="^(csv|xls|xlsx)$", description="Filter Excel-kind files by their file extension"),
     limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), ctx: CompanyContext = Depends(get_company_access),
 ):
     if extension and kind != "excel":
@@ -27,7 +27,7 @@ async def list_documents(
     return await service.list_documents(ctx, kind=kind, extension=extension, search=search, limit=limit, offset=offset)
 
 
-@router.post("/documents", response_model=s.DocumentOut, status_code=status.HTTP_201_CREATED, description="Upload a file. `kind` is inferred from the extension when omitted.")
+@router.post("/documents", response_model=s.DocumentOut, status_code=status.HTTP_201_CREATED, description="Upload a file. `kind` is inferred from the extension when omitted. Invoice files accept PDF, image, XLS/XLSX, and CSV formats.")
 async def upload_document(
     file: UploadFile = File(...), kind: str | None = Form(None), note: str | None = Form(None, max_length=1000),
     ctx: CompanyContext = Depends(get_company_upload_access),
@@ -64,8 +64,18 @@ async def update_document(
     return await service.update_document(ctx, document_id, changes)
 
 
+@router.put("/documents/{document_id}/import/ocr", response_model=s.DocumentOut,
+            description="Save page-by-page OCR text after the user reviews and edits it in the browser.")
+async def save_ocr_pages(
+    document_id: uuid.UUID,
+    body: s.OCRPageTextRequest,
+    ctx: CompanyContext = Depends(get_company_access),
+):
+    return await service.save_ocr_pages(ctx, document_id, body.pages)
+
+
 @router.get("/documents/{document_id}/import/preview", response_model=s.ImportPreview,
-            description="Parse XML, Excel/CSV, or text-based PDF invoices into voucher drafts. PDF invoice direction is matched from the selected Tally company's GSTIN when possible; voucher_type may explicitly select Sales or Purchase.")
+            description="Parse XML, Excel/CSV, GST 2A/2B B2B invoice workbooks, or text-based PDF invoices into voucher drafts. GST return imports create Purchase drafts from B2B invoice sheets; notes and amended invoices are excluded.")
 async def preview_import(
     document_id: uuid.UUID,
     voucher_type: str | None = Query(None, max_length=255),
@@ -82,6 +92,24 @@ async def preview_import(
         ))
     return await service.preview_import(
         ctx, document_id, voucher_type, False, target_company_id, source_company_gstin, sales_party_ledger, template_id
+    )
+
+
+@router.post("/documents/{document_id}/import/preview", response_model=s.ImportPreview,
+             description="Preview imported vouchers after applying user-reviewed field edits.")
+async def preview_import_edits(
+    document_id: uuid.UUID,
+    body: s.ImportPreviewRequest,
+    ctx: CompanyContext = Depends(get_company_access),
+):
+    if body.check_tally:
+        return await connector_read(service.preview_import(
+            ctx, document_id, body.voucher_type, True, body.target_company_id, body.source_company_gstin,
+            body.sales_party_ledger, body.template_id, body.vouchers,
+        ))
+    return await service.preview_import(
+        ctx, document_id, body.voucher_type, False, body.target_company_id, body.source_company_gstin,
+        body.sales_party_ledger, body.template_id, body.vouchers,
     )
 
 

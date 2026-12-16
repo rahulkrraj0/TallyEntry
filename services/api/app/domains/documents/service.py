@@ -27,6 +27,8 @@ from app.domains.vouchers.service import FAMILIES
 from app.websocket.protocol import ACTION_VOUCHER_CREATE
 
 LOCK_KEY = "_lock"
+OCR_PAGES_KEY = "_ocr_pages"
+OCR_REQUIRED_KEY = "_ocr_required"
 LOCK_TTL = timedelta(minutes=10)
 UPLOADED_KINDS = ("pdf", "invoice", "xml", "excel")
 IMPORT_KINDS = ("xml", "excel")
@@ -34,14 +36,33 @@ logger = logging.getLogger(__name__)
 
 
 def _out(d: Document) -> s.DocumentOut:
+    import_state = d.import_state or {}
     return s.DocumentOut(
         id=d.id, kind=d.kind, filename=d.filename, content_type=d.content_type, size_bytes=d.size_bytes, sha256=d.sha256,
-        note=d.note, meta=d.meta or {}, created_at=d.created_at, created_by=d.created_by,
+        note=d.note, meta=d.meta or {}, ocr_ready=bool(import_state.get(OCR_PAGES_KEY)),
+        ocr_required=bool(import_state.get(OCR_REQUIRED_KEY, _is_invoice_image(d) or _is_pdf_import(d))),
+        created_at=d.created_at, created_by=d.created_by,
     )
 
 
 def _scope(ctx: CompanyContext):
     return Document.organization_id == ctx.company.organization_id, Document.company_id == ctx.company.id
+
+
+async def _ensure_ocr_classification(ctx: CompanyContext, doc: Document) -> bool:
+    state = dict(doc.import_state or {})
+    if OCR_REQUIRED_KEY in state:
+        return False
+    ocr_required = _is_invoice_image(doc)
+    if _is_pdf_import(doc):
+        try:
+            ocr_required = parsers.pdf_requires_ocr(file_path(doc).read_bytes())
+        except DocumentError as exc:
+            logger.warning("Could not classify existing PDF %s; offering OCR and deferring PDF validation: %s", doc.filename, exc)
+            ocr_required = True
+    state[OCR_REQUIRED_KEY] = ocr_required
+    doc.import_state = state
+    return True
 
 
 async def cleanup_expired_documents(now: datetime | None = None) -> int:
@@ -79,10 +100,18 @@ async def cleanup_expired_documents(now: datetime | None = None) -> int:
 async def upload(ctx: CompanyContext, file: UploadFile, kind: str | None, note: str | None) -> s.DocumentOut:
     org_id, company_id, user_id = ctx.company.organization_id, ctx.company.id, ctx.user.user_id   # read before any rollback expires ctx.company
     stored = await storage.save_upload(file, kind)
+    ocr_required = _is_invoice_image_name(stored.kind, stored.filename)
+    if _is_pdf_name(stored.kind, stored.filename):
+        try:
+            ocr_required = parsers.pdf_requires_ocr(storage.path_for(stored.storage_name).read_bytes())
+        except DocumentError as exc:
+            logger.warning("Could not classify uploaded PDF %s; offering OCR and deferring PDF validation: %s", stored.filename, exc)
+            ocr_required = True
     doc = Document(
         organization_id=org_id, company_id=company_id, created_by=user_id, kind=stored.kind,
         filename=stored.filename, content_type=stored.content_type, size_bytes=stored.size, sha256=stored.sha256,
-        storage_name=stored.storage_name, note=(note or None) and note.strip()[:1000], meta={}, import_state={},
+        storage_name=stored.storage_name, note=(note or None) and note.strip()[:1000], meta={},
+        import_state={OCR_REQUIRED_KEY: ocr_required},
     )
     ctx.session.add(doc)
     try:
@@ -93,6 +122,22 @@ async def upload(ctx: CompanyContext, file: UploadFile, kind: str | None, note: 
         existing = (await ctx.session.execute(select(Document).where(
             Document.organization_id == org_id, Document.company_id == company_id, Document.kind == stored.kind, Document.sha256 == stored.sha256))).scalar_one_or_none()
         raise DocumentError(409, f"This file was already uploaded as a {stored.kind} document (id {existing.id if existing else 'unknown'}).")
+    await ctx.session.refresh(doc)
+    return _out(doc)
+
+
+async def save_ocr_pages(ctx: CompanyContext, doc_id: uuid.UUID, pages: list[str]) -> s.DocumentOut:
+    doc = await get_document(ctx, doc_id)
+    if not _is_ocr_import(doc):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "OCR is only needed for images and image-based PDFs.")
+    if _locked(doc.import_state or {}):
+        raise HTTPException(status.HTTP_409_CONFLICT, "OCR text cannot be changed while vouchers are being posted.")
+    if any(entry.get("status") in {"QUEUED", "SENT", "ACCEPTED", "SUCCEEDED", "UNCERTAIN"} for key, entry in (doc.import_state or {}).items() if key != LOCK_KEY and isinstance(entry, dict)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "OCR text cannot be changed after voucher posting has started.")
+    state = dict(doc.import_state or {})
+    state[OCR_PAGES_KEY] = pages
+    doc.import_state = state
+    await ctx.session.commit()
     await ctx.session.refresh(doc)
     return _out(doc)
 
@@ -110,6 +155,11 @@ async def list_documents(
         where.append(func.lower(Document.filename).contains(search.strip().lower(), autoescape=True))
     total = (await ctx.session.execute(select(func.count()).select_from(Document).where(*where))).scalar_one()
     rows = (await ctx.session.execute(select(Document).where(*where).order_by(Document.created_at.desc(), Document.id).limit(limit).offset(offset))).scalars().all()
+    classification_changed = False
+    for doc in rows:
+        classification_changed = await _ensure_ocr_classification(ctx, doc) or classification_changed
+    if classification_changed:
+        await ctx.session.commit()
     return s.DocumentPage(items=[_out(d) for d in rows], total=total, limit=limit, offset=offset, counts_by_kind=counts)
 
 
@@ -117,6 +167,8 @@ async def get_document(ctx: CompanyContext, doc_id: uuid.UUID) -> Document:
     doc = (await ctx.session.execute(select(Document).where(*_scope(ctx), Document.id == doc_id))).scalar_one_or_none()
     if doc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")   # same answer for "not yours" and "does not exist"
+    if await _ensure_ocr_classification(ctx, doc):
+        await ctx.session.commit()
     return doc
 
 
@@ -173,7 +225,28 @@ def file_path(doc: Document) -> Path:
 # ------------------------------------------------------------------ imports (XML / Excel / CSV / text PDF -> vouchers)
 
 def _is_pdf_import(doc: Document) -> bool:
-    return doc.kind in {"pdf", "invoice"} and Path(doc.filename).suffix.casefold() == ".pdf"
+    return _is_pdf_name(doc.kind, doc.filename)
+
+
+def _is_invoice_image(doc: Document) -> bool:
+    return _is_invoice_image_name(doc.kind, doc.filename)
+
+
+def _is_pdf_name(kind: str, filename: str) -> bool:
+    return kind in {"pdf", "invoice"} and Path(filename).suffix.casefold() == ".pdf"
+
+
+def _is_invoice_image_name(kind: str, filename: str) -> bool:
+    return kind == "invoice" and Path(filename).suffix.casefold() in {".png", ".jpg", ".jpeg"}
+
+
+def _is_ocr_import(doc: Document) -> bool:
+    state = doc.import_state or {}
+    return bool(state.get(OCR_REQUIRED_KEY, _is_invoice_image(doc) or _is_pdf_import(doc)))
+
+
+def _is_invoice_spreadsheet(doc: Document) -> bool:
+    return doc.kind == "invoice" and Path(doc.filename).suffix.casefold() in {".csv", ".xls", ".xlsx"}
 
 
 def _parse(
@@ -183,11 +256,18 @@ def _parse(
     target_company_gstin: str | None = None,
     template: ImportTemplate | None = None,
 ) -> parsers.Parsed:
+    ocr_pages = (doc.import_state or {}).get(OCR_PAGES_KEY)
+    if _is_ocr_import(doc) and isinstance(ocr_pages, list) and ocr_pages:
+        if template is not None:
+            if template.file_format != "pdf":
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "This custom import template does not match the selected image or PDF.")
+            return parsers.parse_invoice_pdf_template_text("\n".join(ocr_pages), template.mapping, doc.sha256[:8])
+        return parsers.parse_invoice_pdf_pages(ocr_pages, doc.sha256[:8], target_company_gstin, voucher_type)
     if template is not None:
         extension = Path(doc.filename).suffix.casefold()
         if template.file_format == "pdf" and extension == ".pdf":
             return parsers.parse_invoice_pdf_template(file_path(doc).read_bytes(), template.mapping, doc.sha256[:8])
-        if template.file_format == "spreadsheet" and extension in {".csv", ".xlsx"}:
+        if template.file_format == "spreadsheet" and extension in {".csv", ".xls", ".xlsx"}:
             return parsers.parse_sheet(
                 file_path(doc).read_bytes(), doc.filename, voucher_type, doc.sha256[:8],
                 sales_party_ledger, column_mapping=template.mapping,
@@ -196,6 +276,13 @@ def _parse(
     if _is_pdf_import(doc):
         return parsers.parse_invoice_pdf(
             file_path(doc).read_bytes(), doc.sha256[:8], target_company_gstin, voucher_type,
+        )
+    if _is_invoice_image(doc):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Run page-by-page OCR and review the recognized text before importing this invoice image.")
+    if _is_invoice_spreadsheet(doc):
+        return parsers.parse_sheet(
+            file_path(doc).read_bytes(), doc.filename, (voucher_type or "").strip() or None,
+            doc.sha256[:8], sales_party_ledger, import_gst_return=True,
         )
     if doc.kind not in IMPORT_KINDS:
         raise HTTPException(
@@ -215,6 +302,8 @@ def _voucher_out(d: parsers.Draft, posting: dict | None) -> s.ImportVoucher:
         supplier_reference=d.supplier_reference, gstin=d.gstin, place_of_supply=d.place_of_supply,
         original_reference=d.original_reference, original_date=d.original_date,
         source_company_name=d.source_company_name, source_company_gstin=d.source_company_gstin,
+        seller_name=d.seller_name, seller_gstin=d.seller_gstin,
+        buyer_name=d.buyer_name, buyer_gstin=d.buyer_gstin,
         requires_party_ledger=d.requires_party_ledger,
         invoice_total=d.invoice_total,
         lines=[s.ImportLine(ledger=l.ledger, amount=l.amount, side="Dr" if l.is_debit else "Cr", is_party=l.is_party) for l in d.lines],
@@ -230,21 +319,128 @@ def _voucher_out(d: parsers.Draft, posting: dict | None) -> s.ImportVoucher:
     )
 
 
-async def _tally_names(ctx: CompanyContext, *, include_stock_items: bool = False) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
-    """(ledgers, voucher types) keyed by casefolded name -> Tally's exact spelling."""
+def _apply_voucher_edits(vouchers: list[parsers.Draft], edits: list[s.ImportVoucherEdit] | None) -> None:
+    if not edits:
+        return
+    by_index = {voucher.index: voucher for voucher in vouchers}
+    if len({edit.index for edit in edits}) != len(edits):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A voucher can only be edited once per request.")
+    if any(edit.index not in by_index for edit in edits):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "An edited voucher does not belong to this import preview.")
+
+    validation_prefixes = (
+        "Voucher type is missing.",
+        "Date is missing or not understood.",
+        "A voucher needs at least two ledger lines.",
+        "A voucher can have at most ",
+        "A line has no ledger name.",
+        "Line amounts must be positive with at most 2 decimals.",
+        "A voucher can have only one party ledger line.",
+        "Stock item lines need an item name, positive quantity and amount, and a non-negative rate.",
+    )
+    for edit in edits:
+        draft = by_index[edit.index]
+        previous_party = draft.party
+        old_lines = draft.lines
+        old_inventory = draft.inventory
+        draft.voucher_type = edit.voucher_type.strip()
+        draft.date = edit.date
+        draft.reference = edit.reference.strip()
+        draft.narration = edit.narration.strip()
+        draft.party = edit.party.strip()
+        draft.supplier_reference = edit.supplier_reference.strip() if edit.supplier_reference else None
+        draft.gstin = edit.gstin.strip()
+        draft.place_of_supply = edit.place_of_supply.strip()
+        draft.invoice_total = edit.invoice_total
+        if "seller_name" in edit.model_fields_set:
+            draft.seller_name = edit.seller_name.strip()
+        if "buyer_name" in edit.model_fields_set:
+            draft.buyer_name = edit.buyer_name.strip()
+        draft.lines = [
+            parsers.Line(
+                ledger=line.ledger.strip(),
+                amount=line.amount,
+                is_debit=line.side == "Dr",
+                is_party=line.is_party,
+                bill_ref=old_lines[index].bill_ref if index < len(old_lines) else None,
+                ledger_candidates=(
+                    old_lines[index].ledger_candidates
+                    if index < len(old_lines) and line.ledger.strip().casefold() == old_lines[index].ledger.casefold()
+                    else None
+                ),
+                is_inventory_accounting=(
+                    old_lines[index].is_inventory_accounting if index < len(old_lines) else False
+                ),
+            )
+            for index, line in enumerate(edit.lines)
+        ]
+        party_line = next((line for line in draft.lines if line.is_party), None)
+        original_party_line = next((line for line in old_lines if line.is_party), None)
+        if party_line and edit.party != previous_party:
+            party_line.ledger = edit.party
+            party_line.ledger_candidates = None
+        elif party_line and original_party_line and party_line.ledger != original_party_line.ledger:
+            draft.party = party_line.ledger
+        elif not party_line and draft.party and draft.invoice_total and draft.invoice_total > 0:
+            is_purchase = draft.voucher_type.casefold() in {"purchase", "credit note"}
+            draft.lines.append(parsers.Line(draft.party, draft.invoice_total, not is_purchase, is_party=True))
+        draft.inventory = [
+            parsers.InventoryLine(
+                stock_item=item.stock_item.strip(),
+                quantity=item.quantity,
+                unit=item.unit.strip(),
+                rate=item.rate,
+                amount=item.amount,
+                direction=item.direction,
+                hsn_code=item.hsn_code.strip(),
+                gst_rate=item.gst_rate,
+                additional_description=item.additional_description.strip(),
+                accounting_ledger=old_inventory[index].accounting_ledger if index < len(old_inventory) else None,
+                accounting_ledger_candidates=(
+                    old_inventory[index].accounting_ledger_candidates if index < len(old_inventory) else None
+                ),
+            )
+            for index, item in enumerate(edit.inventory)
+        ]
+        draft.errors = [
+            error for error in draft.errors
+            if not error.startswith(validation_prefixes)
+            and not (error.startswith("Debit ") and " does not equal credit " in error)
+            and not (draft.party and error == "Could not read the invoice party name.")
+        ]
+        parsers.validate(draft)
+
+
+async def _tally_names(
+    ctx: CompanyContext, *, include_stock_items: bool = False
+) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
+    """(ledgers, voucher types, stock items, units, stock-item base units) keyed by casefolded name."""
     ledgers = {r["name"].casefold(): r["name"] for r in await fetch_masters(ctx, "ledger")}
     types = {r["name"].casefold(): r["name"] for r in await fetch_masters(ctx, "voucher_type")}
-    stock_items = (
-        {r["name"].casefold(): r["name"] for r in await fetch_masters(ctx, "stock_item")}
-        if include_stock_items else {}
-    )
+    stock_items: dict[str, str] = {}
+    stock_item_units: dict[str, str] = {}
+    units: dict[str, str] = {}
+    if include_stock_items:
+        stock_rows = await fetch_masters(ctx, "stock_item")
+        stock_items = {r["name"].casefold(): r["name"] for r in stock_rows}
+        stock_item_units = {
+            r["name"].casefold(): r.get("baseunits", "").strip()
+            for r in stock_rows
+            if r.get("baseunits", "").strip()
+        }
+        units = {r["name"].casefold(): r["name"] for r in await fetch_masters(ctx, "unit")}
     for builtin in FAMILIES.values():      # Tally's built-in types always exist; do not depend on how a given Tally lists them
         types.setdefault(builtin.casefold(), builtin)
-    return ledgers, types, stock_items
+    return ledgers, types, stock_items, units, stock_item_units
 
 
 def _check_against_tally(
-    d: parsers.Draft, ledgers: dict[str, str], types: dict[str, str], stock_items: dict[str, str] | None = None
+    d: parsers.Draft,
+    ledgers: dict[str, str],
+    types: dict[str, str],
+    stock_items: dict[str, str] | None = None,
+    units: dict[str, str] | None = None,
+    stock_item_units: dict[str, str] | None = None,
 ) -> None:
     if d.voucher_type and d.voucher_type.casefold() not in types:
         d.errors.append(f"Voucher type '{d.voucher_type}' does not exist in Tally.")
@@ -266,6 +462,27 @@ def _check_against_tally(
             line.stock_item = match
         else:
             d.errors.append(f"Stock item '{line.stock_item}' does not exist in Tally.")
+        if line.unit:
+            if units is not None:
+                unit_match = units.get(line.unit.casefold())
+                if unit_match:
+                    line.unit = unit_match
+                else:
+                    d.errors.append(f"Unit '{line.unit}' does not exist in Tally.")
+        elif match and stock_item_units:
+            base_unit = stock_item_units.get(match.casefold(), "")
+            if base_unit:
+                line.unit = units.get(base_unit.casefold(), base_unit) if units is not None else base_unit
+        if line.accounting_ledger_candidates:
+            accounting_ledger = next(
+                (ledgers[name.casefold()] for name in line.accounting_ledger_candidates if name.casefold() in ledgers),
+                None,
+            )
+            if accounting_ledger:
+                line.accounting_ledger = accounting_ledger
+            else:
+                choices = " or ".join(f"'{name}'" for name in line.accounting_ledger_candidates)
+                d.errors.append(f"No default ledger matched {choices} for the stock item accounting allocation.")
 
 
 def _source_companies(vouchers: list[parsers.Draft]) -> list[s.ImportSourceCompany]:
@@ -360,19 +577,23 @@ async def preview_import(
     source_company_gstin: str | None = None,
     sales_party_ledger: str | None = None,
     template_id: uuid.UUID | None = None,
+    voucher_edits: list[s.ImportVoucherEdit] | None = None,
 ) -> s.ImportPreview:
     doc = await get_document(ctx, doc_id)
     template = await get_template(ctx.session, ctx, template_id, "invoice") if template_id else None
-    target_ctx = await _target_context(ctx, target_company_id) if (_is_pdf_import(doc) or check_tally) else ctx
+    target_ctx = await _target_context(ctx, target_company_id) if (_is_ocr_import(doc) or check_tally) else ctx
     parsed = _parse(doc, voucher_type, sales_party_ledger, target_ctx.company.gstin, template)
+    _apply_voucher_edits(parsed.vouchers, voucher_edits)
     sources = _source_companies(parsed.vouchers)
     vouchers_to_show = _for_source(parsed.vouchers, source_company_gstin)
     if check_tally:
         need_stock_items = any(d.inventory for d in vouchers_to_show)
-        ledgers, types, stock_items = await _tally_names(target_ctx, include_stock_items=need_stock_items)
+        ledgers, types, stock_items, units, stock_item_units = await _tally_names(
+            target_ctx, include_stock_items=need_stock_items
+        )
         for d in vouchers_to_show:
-            _check_against_tally(d, ledgers, types, stock_items)
-    state = {k: v for k, v in (doc.import_state or {}).items() if k != LOCK_KEY}
+            _check_against_tally(d, ledgers, types, stock_items, units, stock_item_units)
+    state = {k: v for k, v in (doc.import_state or {}).items() if k not in {LOCK_KEY, OCR_PAGES_KEY}}
     states_changed = await _refresh_posting_states(ctx, state)
     if states_changed:
         persisted = dict(doc.import_state or {})
@@ -404,6 +625,7 @@ async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPost
     template = await get_template(ctx.session, ctx, body.template_id, "invoice") if body.template_id else None
     target_ctx = await _target_context(ctx, body.target_company_id)
     parsed = _parse(doc, body.voucher_type, body.sales_party_ledger, target_ctx.company.gstin, template)
+    _apply_voucher_edits(parsed.vouchers, body.vouchers)
     sources = _source_companies(parsed.vouchers)
     if sources and not body.source_company_gstin:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose which business section to import.")
@@ -421,9 +643,11 @@ async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPost
 
     # Tally's own spelling of ledgers and voucher types; this read also fails fast (503) when the connector is offline.
     need_stock_items = any(d.inventory for d in selected_vouchers)
-    ledgers, types, stock_items = await _tally_names(target_ctx, include_stock_items=need_stock_items)
+    ledgers, types, stock_items, units, stock_item_units = await _tally_names(
+        target_ctx, include_stock_items=need_stock_items
+    )
     for d in selected_vouchers:
-        _check_against_tally(d, ledgers, types, stock_items)
+        _check_against_tally(d, ledgers, types, stock_items, units, stock_item_units)
 
     in_flight = {"QUEUED", "SENT", "ACCEPTED"}
 
@@ -458,6 +682,12 @@ async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPost
             if d.errors:
                 result = {"status": "SKIPPED", "job_id": None, "error": "; ".join(d.errors)}
             else:
+                default_party_bill_ref = (
+                    d.supplier_reference
+                    if d.voucher_type.casefold() == "purchase"
+                    else d.reference if d.voucher_type.casefold() == "sales" else None
+                )
+                default_party_bill_ref = default_party_bill_ref.strip() if default_party_bill_ref else None
                 payload = {
                     **base_payload(ctx),
                     "voucher_type": types[d.voucher_type.casefold()],
@@ -469,12 +699,15 @@ async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPost
                     "auto_number": body.auto_number or bool(d.supplier_reference),
                     "lines": [
                         {"ledger": ledgers[l.ledger.casefold()], "amount": format(l.amount, "f"), "is_debit": l.is_debit,
-                         "is_party": l.is_party, "bill_ref": l.bill_ref}
+                         "is_party": l.is_party,
+                         "bill_ref": l.bill_ref or (default_party_bill_ref if l.is_party else None),
+                         "is_inventory_accounting": l.is_inventory_accounting}
                         for l in d.lines
                     ],
                     "inventory": [
                         {
                             "stock_item": stock_items[line.stock_item.casefold()],
+                            "accounting_ledger": line.accounting_ledger,
                             "quantity": format(line.quantity, "f"),
                             "unit": line.unit,
                             "rate": format(line.rate, "f"),

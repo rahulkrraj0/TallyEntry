@@ -10,6 +10,7 @@ cryptography>=43
 python-multipart>=0.0.9   # bank statement upload (multipart form data)
 redis>=5.0
 openpyxl>=3.1   # Document Center: Excel (.xlsx) voucher import
+xlrd>=2.0.1     # Document Center: legacy Excel (.xls) GST invoice import
 pdfplumber>=0.11.0   # Document Center: text-based PDF invoice import
 
 # dev / test

@@ -6,13 +6,13 @@ if (-not [string]::IsNullOrWhiteSpace($Publish) -and -not [System.IO.Path]::IsPa
     $Publish = Join-Path $PSScriptRoot $Publish
 }
 if ([string]::IsNullOrWhiteSpace($Publish)) {
-    $Publish = Join-Path $env:TEMP "TallyEntryBridge-net6-publish"
+    $Publish = Join-Path $env:TEMP "TallyEntryBridge-net8-publish"
     $project = Join-Path $PSScriptRoot "..\bridge\src\TallyEntry.Bridge.Service\TallyEntry.Bridge.Service.csproj"
     if (-not (Test-Path $project)) {
         $project = Join-Path $PSScriptRoot "bridge-source\src\TallyEntry.Bridge.Service\TallyEntry.Bridge.Service.csproj"
     }
     if (-not (Test-Path $project)) { throw "Bridge project not found: $project" }
-    & dotnet publish $project --configuration Release --framework net6.0-windows --runtime win-x64 `
+    & dotnet publish $project --configuration Release --framework net8.0-windows --runtime win-x64 `
         --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
         "-p:ApplicationIcon=$source\assets\app.ico" `
         --output $Publish

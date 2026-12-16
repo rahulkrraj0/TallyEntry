@@ -30,7 +30,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(settings);
         services.AddSingleton(new TrustPolicy(endpoints, settings.AllowedOperations));
         services.AddSingleton(sp => new TallyHttpClient(sp.GetRequiredService<TrustPolicy>(), TimeSpan.FromSeconds(settings.TallyRequestTimeoutSeconds),
-            settings.MaxTallyResponseMb * 1024 * 1024, TimeSpan.FromSeconds(settings.TallyConnectTimeoutSeconds), settings.TallyUtf16Requests));
+            settings.MaxTallyResponseMb * 1024 * 1024, TimeSpan.FromSeconds(settings.TallyConnectTimeoutSeconds), settings.TallyUtf16Requests,
+            TimeSpan.FromSeconds(settings.TallyFreezeCooldownSeconds), sp.GetRequiredService<TimeProvider>()));
         var hints = settings.ApprovedEndpoints.Where(e => !string.IsNullOrWhiteSpace(e.Product))
             .ToDictionary(e => new TallyEndpoint(e.Host, e.Port), e => e.Product!);
         services.AddSingleton(sp => new AdapterFactory(sp.GetRequiredService<TallyHttpClient>(), hints));

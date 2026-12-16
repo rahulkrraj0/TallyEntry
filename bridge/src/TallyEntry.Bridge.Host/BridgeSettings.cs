@@ -31,6 +31,7 @@ public sealed class BridgeSettings
     public int MaxBackoffSeconds { get; set; } = 120;
     public int TallyRequestTimeoutSeconds { get; set; } = 60;
     public int TallyConnectTimeoutSeconds { get; set; } = 5;
+    public int TallyFreezeCooldownSeconds { get; set; } = 15;
     public int MaxTallyResponseMb { get; set; } = 8;
     /// <summary>Discover and allow every open company in approved Tally endpoints without a local GUID/name entry.</summary>
     public bool AutoDiscoverCompanies { get; set; } = true;
@@ -53,6 +54,7 @@ public sealed class BridgeSettings
         if (TallyHeartbeatProbeTimeoutSeconds < 1) e.Add("TallyHeartbeatProbeTimeoutSeconds must be at least 1.");
         if (MaxBackoffSeconds < PollIntervalSeconds) e.Add("MaxBackoffSeconds must be >= PollIntervalSeconds.");
         if (TallyRequestTimeoutSeconds < 1 || TallyConnectTimeoutSeconds < 1) e.Add("Tally timeouts must be at least 1 second.");
+        if (TallyFreezeCooldownSeconds < 0) e.Add("TallyFreezeCooldownSeconds cannot be negative.");
         if (MaxTallyResponseMb < 1) e.Add("MaxTallyResponseMb must be at least 1.");
         if (ApprovedEndpoints.Count == 0) e.Add("ApprovedEndpoints must list at least one Tally host/port.");
 

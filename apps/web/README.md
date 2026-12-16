@@ -3,7 +3,7 @@
 Next.js (App Router) + TypeScript strict + Tailwind + TanStack Query + Zustand + Zod.
 
 ```bash
-cp .env.example .env.local   # set NEXT_PUBLIC_API_URL
+cp .env.example .env.local   # set API_PROXY_TARGET (or NEXT_PUBLIC_API_URL)
 npm install
 npm run dev
 npm run typecheck && npm run lint && npm test   # 30 unit tests

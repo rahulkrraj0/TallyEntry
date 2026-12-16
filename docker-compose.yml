@@ -73,8 +73,11 @@ services:
     build:
       context: ./apps/web
       args:
-        # This URL is used by your browser, so it must be reachable from the PC (not the Compose-only "api" hostname).
+        # Used as a fallback proxy target for non-Compose builds.
         NEXT_PUBLIC_API_URL: "${NEXT_PUBLIC_API_URL:-http://localhost:8000}"
+        # Browser API requests stay same-origin; Next.js proxies them to the API service.
+        API_PROXY_TARGET: "${API_PROXY_TARGET:-http://api:8000}"
+        NEXT_PUBLIC_SITE_URL: "${NEXT_PUBLIC_SITE_URL:-https://tallyentry.com}"
     init: true
     restart: unless-stopped
     depends_on:

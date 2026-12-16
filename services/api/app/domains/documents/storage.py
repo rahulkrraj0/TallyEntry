@@ -29,18 +29,42 @@ class KindRule:
 
 
 _IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
-_MAGIC = {".pdf": (b"%PDF",), ".png": (b"\x89PNG",), ".jpg": (b"\xff\xd8\xff",), ".jpeg": (b"\xff\xd8\xff",), ".xlsx": (b"PK\x03\x04",)}
+_MAGIC = {
+    ".pdf": (b"%PDF",),
+    ".png": (b"\x89PNG",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".xlsx": (b"PK\x03\x04",),
+    ".xls": (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", b"PK\x03\x04", b"<html", b"<!doctype html"),
+    ".csv": (),
+}
 
 RULES: dict[str, KindRule] = {
     "pdf": KindRule({".pdf": "application/pdf"}, _MAGIC),
-    "invoice": KindRule({".pdf": "application/pdf", **_IMAGES}, _MAGIC),
+    "invoice": KindRule(
+        {
+            ".pdf": "application/pdf",
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".xls": "application/vnd.ms-excel",
+            ".csv": "text/csv",
+            **_IMAGES,
+        },
+        _MAGIC,
+    ),
     "xml": KindRule({".xml": "application/xml"}, {".xml": ()}),
     "excel": KindRule(
-        {".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".csv": "text/csv"},
-        {".xlsx": _MAGIC[".xlsx"], ".csv": ()},
+        {
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".xls": "application/vnd.ms-excel",
+            ".csv": "text/csv",
+        },
+        {".xlsx": _MAGIC[".xlsx"], ".xls": _MAGIC[".xls"], ".csv": ()},
     ),
 }
-INFER = {".pdf": "pdf", ".xml": "xml", ".xlsx": "excel", ".csv": "excel", ".png": "invoice", ".jpg": "invoice", ".jpeg": "invoice"}
+INFER = {
+    ".pdf": "pdf", ".xml": "xml", ".xlsx": "excel", ".xls": "excel", ".csv": "excel",
+    ".png": "invoice", ".jpg": "invoice", ".jpeg": "invoice",
+}
 UPLOAD_KINDS = tuple(RULES)
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")

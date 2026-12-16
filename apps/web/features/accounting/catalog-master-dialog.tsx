@@ -12,6 +12,7 @@ import { FormField } from "@/features/auth/form-field";
 import { apiRequest } from "@/lib/api/client";
 import type { MutationResult } from "@/lib/api/schemas";
 
+import { validateSimpleUnitNames } from "@/features/documents/unit-matching";
 import { useCreateCatalogMaster, useUpdateCatalogMaster } from "./catalog-api";
 
 type CatalogRow = Record<string, unknown> & { name?: string };
@@ -39,6 +40,17 @@ const DECIMAL = /^-?\d+(\.\d{1,4})?$/;
 const CREATE_PARENT_OPTION = "__create_parent__";
 const CREATE_CATEGORY_OPTION = "__create_category__";
 const CREATE_UNIT_OPTION = "__create_unit__";
+
+function CatalogFormError({ error }: { error: unknown }) {
+  if (error instanceof Error && /DUPLICATE ORIGINAL NAME|TALLY_UNIT_ORIGINAL_NAME_DUPLICATE/i.test(error.message)) {
+    return (
+      <p role="alert" className="rounded-md border border-destructive/25 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+        Tally rejected the Original name as a duplicate (in Tally, Original name must be blank or different from the unit Name and all existing unit names). Enter a unique Original name (for example, Pieces) or update/restart the Bridge to leave it blank.
+      </p>
+    );
+  }
+  return <FormError error={error} />;
+}
 
 export function CatalogMasterDialog({
   companyId,
@@ -78,6 +90,7 @@ export function CatalogMasterDialog({
   >(null);
   const [dependencyName, setDependencyName] = useState("");
   const [dependencyOriginalName, setDependencyOriginalName] = useState("");
+  const [dependencyParent, setDependencyParent] = useState("");
   const parentEndpoint = endpoint === "groups"
     ? "groups"
     : endpoint === "stock-groups" || endpoint === "stock-items"
@@ -98,6 +111,7 @@ export function CatalogMasterDialog({
         : parentEndpoint === "voucher-types"
           ? "voucher type"
           : "cost centre";
+  const needsExistingParent = endpoint === "godowns" || endpoint === "cost-centres";
   const parents = useQuery({
     queryKey: ["companies", companyId, parentEndpoint ?? "no-parent"],
     enabled: open && parentEndpoint !== null,
@@ -132,6 +146,7 @@ export function CatalogMasterDialog({
     setDependencyToCreate(null);
     setDependencyName("");
     setDependencyOriginalName("");
+    setDependencyParent("");
     setValues(master ? {
       ...EMPTY,
       name: String(master.name ?? ""),
@@ -150,14 +165,14 @@ export function CatalogMasterDialog({
     } : {
       ...EMPTY,
       name: initialName ?? "",
-      parent: initialParent ?? "",
+      parent: !needsExistingParent || initialParent?.trim().toLowerCase() !== "primary" ? initialParent ?? "" : "",
       unit: initialUnit ?? "",
       product_code: initialProductCode ?? "",
     });
     create.reset();
     createDependency.reset();
     update.reset();
-  }, [open, master, initialName, initialParent, initialUnit, initialProductCode]); // reset when opening for a different master or import item
+  }, [open, master, initialName, initialParent, initialUnit, initialProductCode, endpoint]); // reset when opening for a different master or import item
 
   const set = (key: string, value: string | boolean) => setValues((current) => ({ ...current, [key]: value }));
 
@@ -167,17 +182,23 @@ export function CatalogMasterDialog({
       setProblem("Enter a name for the new dependency");
       return;
     }
-    const originalName = dependencyOriginalName.trim() || name;
+    if ((dependency === "godowns" || dependency === "cost-centres") && !dependencyParent.trim()) {
+      setProblem(`Select an existing parent ${dependency === "godowns" ? "godown" : "cost centre"} first.`);
+      return;
+    }
+    const originalName = dependencyOriginalName.trim();
     if (dependency === "units") {
       if (units.isPending || units.isError) {
-        setProblem("Could not verify unit original names from Tally. Refresh the unit list and try again.");
+        setProblem("Could not verify unit names from Tally. Refresh the unit list and try again.");
         return;
       }
-      const duplicate = units.data?.items.find((unit) =>
-        (unit.original_name || unit.name).trim().toLowerCase() === originalName.toLowerCase(),
-      );
-      if (duplicate) {
-        setProblem(`Original name is already used by unit "${duplicate.name}". Enter a unique original name.`);
+      const unitError = validateSimpleUnitNames({
+        items: units.data?.items ?? [],
+        name,
+        originalName,
+      });
+      if (unitError) {
+        setProblem(unitError);
         return;
       }
     }
@@ -187,9 +208,11 @@ export function CatalogMasterDialog({
         ? { name, allocate_revenue: true, allocate_non_revenue: false }
         : dependency === "stock-categories"
           ? { name }
-        : dependency === "stock-groups"
-          ? { name }
-        : { name, parent: "" };
+          : dependency === "stock-groups"
+            ? { name }
+            : dependency === "godowns" || dependency === "cost-centres"
+              ? { name, parent: dependencyParent.trim() }
+              : { name, parent: "" };
     createDependency.mutate({ endpoint: dependency, body }, {
       onSuccess: (result) => {
         const label = dependency === "units" ? "unit"
@@ -207,6 +230,7 @@ export function CatalogMasterDialog({
         setDependencyToCreate(null);
         setDependencyName("");
         setDependencyOriginalName("");
+        setDependencyParent("");
         setProblem(null);
       },
     });
@@ -218,7 +242,7 @@ export function CatalogMasterDialog({
     const parent = String(values.parent).trim();
     const unit = String(values.unit).trim();
     if (!name) return setProblem("Name is required");
-    if (endpoint !== "groups" && endpoint !== "units" && endpoint !== "cost-categories" && endpoint !== "stock-groups" && !parent) {
+    if (endpoint !== "groups" && endpoint !== "units" && endpoint !== "cost-categories" && endpoint !== "stock-groups" && endpoint !== "stock-items" && !parent) {
       return setProblem("Parent is required");
     }
     if (endpoint === "stock-items" && !unit) return setProblem("Unit is required for a stock item");
@@ -230,15 +254,17 @@ export function CatalogMasterDialog({
     }
     if (endpoint === "units" && Boolean(values.is_simple)) {
       if (units.isPending || units.isError) {
-        return setProblem("Could not verify unit original names from Tally. Refresh the unit list and try again.");
+        return setProblem("Could not verify unit names from Tally. Refresh the unit list and try again.");
       }
-      const originalName = String(values.original_name).trim() || name;
-      const duplicate = units.data?.items.find((unit) =>
-        unit.name.toLowerCase() !== String(master?.name ?? "").toLowerCase() &&
-        (unit.original_name || unit.name).trim().toLowerCase() === originalName.toLowerCase(),
-      );
-      if (duplicate) {
-        return setProblem(`Original name is already used by unit "${duplicate.name}". Enter a unique original name.`);
+      const originalName = String(values.original_name).trim();
+      const unitError = validateSimpleUnitNames({
+        items: units.data?.items ?? [],
+        name,
+        originalName,
+        editingName: master?.name ? String(master.name) : undefined,
+      });
+      if (unitError) {
+        return setProblem(unitError);
       }
     }
     if (endpoint === "units" && !Boolean(values.is_simple)) {
@@ -267,7 +293,7 @@ export function CatalogMasterDialog({
     } else if (endpoint === "units") {
       body.is_simple = Boolean(values.is_simple);
       if (Boolean(values.is_simple)) {
-        body.original_name = String(values.original_name).trim() || name;
+        body.original_name = String(values.original_name).trim();
         body.decimal_places = String(values.decimal_places);
       } else {
         body.base_unit = String(values.base_unit).trim();
@@ -312,20 +338,37 @@ export function CatalogMasterDialog({
                   if (event.target.value === CREATE_PARENT_OPTION) {
                     setDependencyToCreate(parentEndpoint);
                     setDependencyName("");
+                    setDependencyParent("");
                     setProblem(null);
                   } else {
-                    if (dependencyToCreate === parentEndpoint) setDependencyToCreate(null);
+                    if (dependencyToCreate === parentEndpoint) {
+                      setDependencyToCreate(null);
+                      setDependencyParent("");
+                    }
                     set("parent", event.target.value);
                   }
                 }}
                 disabled={parents.isPending}
               >
-                <option value="">{endpoint === "stock-groups" || endpoint === "groups" ? "Primary (top-level)" : `Select an existing ${parentLabel} or choose Primary`}</option>
-                {endpoint !== "stock-groups" && endpoint !== "groups" ? <option value="Primary">Primary (top-level)</option> : null}
+                <option value="">
+                  {endpoint === "stock-groups" || endpoint === "groups"
+                    ? "Primary (top-level)"
+                    : needsExistingParent
+                      ? `Select an existing ${parentLabel}`
+                      : `Select an existing ${parentLabel} or choose Primary`}
+                </option>
+                {!["stock-groups", "groups", "godowns", "cost-centres"].includes(endpoint)
+                  ? <option value="Primary">Primary (top-level)</option>
+                  : null}
                 {(parents.data?.items ?? []).filter((item) => item.name.toLowerCase() !== "primary").map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
                 <option value={CREATE_PARENT_OPTION}>Create new {parentLabel}…</option>
               </select>
             </FormField>
+            {needsExistingParent && !parents.isPending && !parents.isError && !parents.data?.items.length ? (
+              <p className="text-xs text-warning">
+                No existing {parentLabel} is available. Create the first top-level {parentLabel} in Tally, then refresh; this Bridge requires an existing parent for new {endpoint === "godowns" ? "godowns" : "cost centres"}.
+              </p>
+            ) : null}
             {parents.isError ? <p role="alert" className="text-sm text-destructive">Could not load {parentLabel} options from Tally.</p> : null}
             {dependencyToCreate === parentEndpoint ? (
               <div className="space-y-2 rounded-md border p-3">
@@ -338,21 +381,51 @@ export function CatalogMasterDialog({
                   maxLength={255}
                   placeholder={`${parentLabel.charAt(0).toUpperCase()}${parentLabel.slice(1)} name`}
                 />
-                <p className="text-xs text-muted-foreground">This will be created under Primary so it can be selected here.</p>
+                {dependencyToCreate === "godowns" || dependencyToCreate === "cost-centres" ? (
+                  <>
+                    <FormField id="dependency-parent" label={`Parent ${parentLabel}`}>
+                      <select
+                        id="dependency-parent"
+                        className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                        value={dependencyParent}
+                        onChange={(event) => setDependencyParent(event.target.value)}
+                        disabled={parents.isPending || parents.isError}
+                      >
+                        <option value="">Select an existing {parentLabel}</option>
+                        {(parents.data?.items ?? []).filter((item) => item.name.toLowerCase() !== "primary")
+                          .map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+                      </select>
+                    </FormField>
+                    {!parents.isPending && !parents.isError && !parents.data?.items.length ? (
+                      <p className="text-xs text-warning">
+                        No existing parent is available. Create a top-level {parentLabel} in Tally first, then refresh.
+                      </p>
+                    ) : null}
+                  </>
+                ) : (
+                  <p className="text-xs text-muted-foreground">This will be created under Primary so it can be selected here.</p>
+                )}
                 <div className="flex justify-end gap-2">
-                  <Button type="button" size="sm" variant="outline" onClick={() => setDependencyToCreate(null)} disabled={createDependency.isPending}>Cancel</Button>
-                  <Button type="button" size="sm" onClick={() => createRequiredMaster(parentEndpoint)} disabled={createDependency.isPending || !dependencyName.trim()}>
+                  <Button type="button" size="sm" variant="outline" onClick={() => { setDependencyToCreate(null); setDependencyParent(""); }} disabled={createDependency.isPending}>Cancel</Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => createRequiredMaster(parentEndpoint)}
+                    disabled={createDependency.isPending || !dependencyName.trim() ||
+                      ((dependencyToCreate === "godowns" || dependencyToCreate === "cost-centres") &&
+                        (parents.isPending || parents.isError || !dependencyParent.trim()))}
+                  >
                     {createDependency.isPending ? "Creating…" : "Create and select"}
                   </Button>
                 </div>
-                <FormError error={createDependency.error} />
+                <CatalogFormError error={createDependency.error} />
               </div>
             ) : null}
             </>
         ) : null}
         {endpoint === "stock-items" ? (
           <>
-            <FormField id="master-parent" label="Stock group">
+            <FormField id="master-parent" label="Stock group (optional)">
               <select
                 id="master-parent"
                 className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
@@ -369,7 +442,7 @@ export function CatalogMasterDialog({
                 }}
                 disabled={parents.isPending}
               >
-                <option value="">Select an existing stock group</option>
+                <option value="">No stock group (Primary, optional)</option>
                 {(parents.data?.items ?? []).map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
                 <option value={CREATE_PARENT_OPTION}>Create new stock group…</option>
               </select>
@@ -385,7 +458,7 @@ export function CatalogMasterDialog({
                     {createDependency.isPending ? "Creating…" : "Create and select"}
                   </Button>
                 </div>
-                <FormError error={createDependency.error} />
+                <CatalogFormError error={createDependency.error} />
               </div>
             ) : null}
             <FormField id="master-unit" label="Base unit">
@@ -415,14 +488,14 @@ export function CatalogMasterDialog({
               <div className="space-y-2 rounded-md border p-3">
                 <p className="text-sm font-medium">Create simple unit first</p>
                 <Input aria-label="New units name" autoFocus value={dependencyName} onChange={(event) => setDependencyName(event.target.value)} maxLength={255} placeholder="Unit name" />
-                <Input aria-label="New unit original name" value={dependencyOriginalName} onChange={(event) => { setDependencyOriginalName(event.target.value); setProblem(null); }} maxLength={255} placeholder="Original name (defaults to unit name)" />
+                <Input aria-label="New unit original name" value={dependencyOriginalName} onChange={(event) => { setDependencyOriginalName(event.target.value); setProblem(null); }} maxLength={255} placeholder="Optional formal name (e.g. Pieces)" />
                 <div className="flex justify-end gap-2">
                   <Button type="button" size="sm" variant="outline" onClick={() => setDependencyToCreate(null)} disabled={createDependency.isPending}>Cancel</Button>
                   <Button type="button" size="sm" onClick={() => createRequiredMaster("units")} disabled={createDependency.isPending || units.isPending || units.isError || !dependencyName.trim()}>
                     {createDependency.isPending ? "Creating…" : "Create and select"}
                   </Button>
                 </div>
-                <FormError error={createDependency.error} />
+                <CatalogFormError error={createDependency.error} />
               </div>
             ) : null}
             {(parents.isError || units.isError) ? (
@@ -444,7 +517,7 @@ export function CatalogMasterDialog({
                 maxLength={100}
               />
             </FormField>
-            <FormField id="master-category" label="Category">
+            <FormField id="master-category" label="Stock category (optional)">
               <select
                 id="master-category"
                 className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
@@ -461,7 +534,7 @@ export function CatalogMasterDialog({
                 }}
                 disabled={categories.isPending}
               >
-                <option value="">No stock category</option>
+                <option value="">No stock category (optional)</option>
                 {(categories.data?.items ?? []).map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
                 <option value={CREATE_CATEGORY_OPTION}>Create new stock category…</option>
               </select>
@@ -478,7 +551,7 @@ export function CatalogMasterDialog({
                     {createDependency.isPending ? "Creating…" : "Create and select"}
                   </Button>
                 </div>
-                <FormError error={createDependency.error} />
+                <CatalogFormError error={createDependency.error} />
               </div>
             ) : null}
           </>
@@ -528,7 +601,7 @@ export function CatalogMasterDialog({
                     {createDependency.isPending ? "Creating…" : "Create and select"}
                   </Button>
                 </div>
-                <FormError error={createDependency.error} />
+                <CatalogFormError error={createDependency.error} />
               </div>
             ) : null}
           </>
@@ -549,7 +622,7 @@ export function CatalogMasterDialog({
               value={dependencyOriginalName}
               onChange={(event) => { setDependencyOriginalName(event.target.value); setProblem(null); }}
               maxLength={255}
-              placeholder="Original name (defaults to unit name)"
+              placeholder="Optional formal name (e.g. Pieces)"
             />
             <div className="flex justify-end gap-2">
               <Button type="button" size="sm" variant="outline" onClick={() => setDependencyToCreate(null)} disabled={createDependency.isPending}>Cancel</Button>
@@ -557,7 +630,7 @@ export function CatalogMasterDialog({
                 {createDependency.isPending ? "Creating…" : "Create and select"}
               </Button>
             </div>
-            <FormError error={createDependency.error} />
+            <CatalogFormError error={createDependency.error} />
           </div>
         ) : null}
         {endpoint === "units" ? (
@@ -569,7 +642,7 @@ export function CatalogMasterDialog({
             {Boolean(values.is_simple) ? (
               <>
                 <FormField id="master-original-unit-name" label="Original name">
-                  <Input id="master-original-unit-name" value={String(values.original_name)} onChange={(e) => set("original_name", e.target.value)} maxLength={255} placeholder={String(values.name) || "Original unit name"} />
+                  <Input id="master-original-unit-name" value={String(values.original_name)} onChange={(e) => set("original_name", e.target.value)} maxLength={255} placeholder="Optional formal name (e.g. Pieces)" />
                 </FormField>
                 <FormField id="master-decimal-places" label="Decimal places">
                   <Input id="master-decimal-places" type="number" min="0" step="1" value={String(values.decimal_places)} onChange={(e) => set("decimal_places", e.target.value)} />
@@ -603,7 +676,7 @@ export function CatalogMasterDialog({
           </>
         ) : null}
         {problem ? <p role="alert" className="text-sm text-destructive">{problem}</p> : null}
-        <FormError error={mutation.error} />
+        <CatalogFormError error={mutation.error} />
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" onClick={onClose} disabled={mutation.isPending}>Cancel</Button>
           <Button type="submit" disabled={mutation.isPending || createDependency.isPending}>{mutation.isPending ? "Saving…" : master ? "Save changes" : "Create"}</Button>

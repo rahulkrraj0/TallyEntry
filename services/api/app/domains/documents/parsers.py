@@ -6,6 +6,7 @@ never silently dropped, so a half-imported voucher can not slip through.
 """
 
 import csv
+from html.parser import HTMLParser
 import io
 import logging
 import re
@@ -26,6 +27,40 @@ MAX_PDF_TEXT_CHARS = 2_000_000
 logger = logging.getLogger(__name__)
 
 
+class _HtmlTableParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tables: list[list[list[str]]] = []
+        self._table: list[list[str]] | None = None
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.casefold()
+        if tag == "table":
+            self._table = []
+            self.tables.append(self._table)
+        elif tag == "tr" and self._table is not None:
+            self._row = []
+            self._table.append(self._row)
+        elif tag in {"td", "th"} and self._row is not None:
+            self._cell = []
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.casefold()
+        if tag in {"td", "th"} and self._row is not None and self._cell is not None:
+            self._row.append(" ".join(" ".join(self._cell).split()))
+            self._cell = None
+        elif tag == "tr":
+            self._row = None
+        elif tag == "table":
+            self._table = None
+
+
 @dataclass
 class Line:
     ledger: str
@@ -34,6 +69,7 @@ class Line:
     is_party: bool = False
     bill_ref: str | None = None
     ledger_candidates: tuple[str, ...] | None = None
+    is_inventory_accounting: bool = False
 
 
 @dataclass
@@ -47,6 +83,8 @@ class InventoryLine:
     hsn_code: str = ""
     gst_rate: Decimal | None = None
     additional_description: str = ""
+    accounting_ledger_candidates: tuple[str, ...] | None = None
+    accounting_ledger: str | None = None
 
 
 @dataclass
@@ -64,6 +102,10 @@ class Draft:
     original_date: date | None = None
     source_company_name: str = ""
     source_company_gstin: str = ""
+    seller_name: str = ""
+    seller_gstin: str = ""
+    buyer_name: str = ""
+    buyer_gstin: str = ""
     requires_party_ledger: bool = False
     invoice_total: Decimal | None = None
     lines: list[Line] = field(default_factory=list)
@@ -255,6 +297,72 @@ def _cell_amount(v: Any) -> tuple[Decimal | None, str | None]:
     return _money(d), None
 
 
+def _read_excel_sheets(data: bytes, filename: str) -> list[tuple[str, list[list[Any]]]]:
+    extension = filename.lower().rsplit(".", 1)[-1]
+    if extension == "xls" and not data.startswith(b"PK\x03\x04"):
+        html_head = data.lstrip()[:32].lower()
+        if html_head.startswith((b"<html", b"<!doctype html")):
+            try:
+                parser = _HtmlTableParser()
+                parser.feed(data.decode("utf-8-sig", errors="replace"))
+                if not parser.tables:
+                    raise ValueError("The HTML workbook contains no tables.")
+                return [
+                    (f"Table {index}", rows[:MAX_ROWS + 1])
+                    for index, rows in enumerate(parser.tables, start=1)
+                ]
+            except Exception as exc:
+                logger.exception("Could not read HTML Excel workbook %s", filename)
+                raise DocumentError(422, "The .xls file is HTML without a readable table. Download an Excel workbook and try again.") from exc
+        try:
+            import xlrd
+        except ImportError as exc:
+            raise DocumentError(503, "Legacy Excel import needs the 'xlrd' package on the server.") from exc
+        try:
+            workbook = xlrd.open_workbook(file_contents=data, on_demand=True)
+            sheets = []
+            for sheet_index in range(workbook.nsheets):
+                sheet = workbook.sheet_by_index(sheet_index)
+                rows: list[list[Any]] = []
+                for row_index in range(min(sheet.nrows, MAX_ROWS + 1)):
+                    row = []
+                    for cell in sheet.row(row_index):
+                        if cell.ctype == xlrd.XL_CELL_DATE:
+                            row.append(xlrd.xldate_as_datetime(cell.value, workbook.datemode))
+                        elif cell.ctype in {xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK}:
+                            row.append(None)
+                        elif cell.ctype == xlrd.XL_CELL_ERROR:
+                            row.append(None)
+                        else:
+                            row.append(cell.value)
+                    rows.append(row)
+                sheets.append((sheet.name, rows))
+            workbook.release_resources()
+            return sheets
+        except DocumentError:
+            raise
+        except Exception as exc:
+            logger.exception("Could not read legacy Excel workbook %s", filename)
+            raise DocumentError(422, "The workbook could not be read. Upload a valid .xls file and try again.") from exc
+
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:
+        raise DocumentError(503, "Excel import needs the 'openpyxl' package on the server.") from exc
+    try:
+        workbook = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        try:
+            return [
+                (sheet.title, [list(row) for row in sheet.iter_rows(max_row=MAX_ROWS + 1, values_only=True)])
+                for sheet in workbook.worksheets
+            ]
+        finally:
+            workbook.close()
+    except Exception as exc:
+        logger.exception("Could not read Excel workbook %s", filename)
+        raise DocumentError(422, "The workbook could not be read. Upload a valid .xlsx file and try again.") from exc
+
+
 def _read_rows(data: bytes, filename: str) -> list[list[Any]]:
     if filename.lower().endswith(".csv"):
         text = data.decode("utf-8-sig", errors="replace")
@@ -263,19 +371,10 @@ def _read_rows(data: bytes, filename: str) -> list[list[Any]]:
         except csv.Error:
             dialect = csv.excel
         return [list(r) for r in csv.reader(io.StringIO(text), dialect)]
-    try:
-        from openpyxl import load_workbook
-    except ImportError:
-        raise DocumentError(503, "Excel import needs the 'openpyxl' package on the server.")
-    try:
-        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-        try:
-            ws = wb.worksheets[0]
-            return [list(r) for r in ws.iter_rows(values_only=True)]
-        finally:
-            wb.close()
-    except Exception:
-        raise DocumentError(422, "The workbook could not be read. Save it as .xlsx (not .xls) and try again.")
+    sheets = _read_excel_sheets(data, filename)
+    if not sheets:
+        raise DocumentError(422, "The workbook has no worksheets.")
+    return sheets[0][1]
 
 
 def _header_key(value: Any) -> str:
@@ -463,9 +562,10 @@ def _parse_vouchrit_template(
             party_is_debit = voucher_type == "Sales"
             for explicit, amount in explicit_particulars.items():
                 if amount:
-                    current.lines.append(Line(explicit, amount, main_is_debit))
+                    current.lines.append(Line(explicit, amount, main_is_debit, is_inventory_accounting=itemized))
             if main_amount:
-                current.lines.append(Line(main_candidates[0], main_amount, main_is_debit, ledger_candidates=main_candidates))
+                current.lines.append(Line(main_candidates[0], main_amount, main_is_debit, ledger_candidates=main_candidates,
+                                          is_inventory_accounting=bool(current.inventory)))
             for tax, amount in taxes.items():
                 if amount:
                     current.lines.append(Line(_tax_candidates(voucher_type, tax)[0], amount, voucher_type == "Purchase",
@@ -585,6 +685,7 @@ def _parse_vouchrit_template(
                         hsn_code=str(get("hsn") or "").strip(),
                         gst_rate=gst_rate,
                         additional_description=str(get("additional_description") or "").strip(),
+                        accounting_ledger_candidates=(particulars,) if particulars else _MAIN_LEDGER_CANDIDATES[voucher_type],
                     ))
                 except ValueError as exc:
                     current.errors.append(str(exc))
@@ -625,9 +726,56 @@ def _parse_tax_invoice_workbook(
     for section_index, header_at in enumerate(headers):
         next_header = headers[section_index + 1] if section_index + 1 < len(headers) else len(rows)
         prior_header = headers[section_index - 1] + 1 if section_index else 0
+        header_width = max((len(row) for row in rows[header_at:min(next_header, header_at + 4)]), default=0)
+        section_columns: dict[str, int] = {}
+        for column in range(header_width):
+            label = _header_key(" ".join(
+                text(row[column]) if column < len(row) else ""
+                for row in rows[header_at:min(next_header, header_at + 4)]
+            ))
+            if "taxinvoice no" in label:
+                section_columns.setdefault("number", column)
+            elif "date of tax" in label or "date of invoice" in label:
+                section_columns.setdefault("date", column)
+            if "name and address" in label:
+                section_columns.setdefault("party", column)
+            if "gstin" in label or "gsttin" in label:
+                section_columns.setdefault("gstin", column)
+            if ("taxable" in label and "value" in label) or "value of goods" in label:
+                section_columns.setdefault("taxable", column)
+            if "igst" in label and "rate" not in label.split():
+                section_columns.setdefault("igst", column)
+            if "cgst" in label and "rate" not in label.split():
+                section_columns.setdefault("cgst", column)
+            if ("sgst" in label or "sgct" in label) and "rate" not in label.split():
+                section_columns.setdefault("sgst", column)
+            if "total" in label and "amount" in label and "taxinvoice" in label:
+                section_columns.setdefault("invoice_total", column)
+            if label.strip() in {"name", "item name", "description of goods", "description"}:
+                section_columns.setdefault("item", column)
+            if "hsn" in label:
+                section_columns.setdefault("hsn", column)
+            if "quantity" in label:
+                section_columns.setdefault("quantity", column)
+        dynamic_columns = {"number", "date", "party", "taxable"} <= section_columns.keys()
+        columns = {
+            "party": 0, "gstin": 2, "number": 3, "date": 4, "item": 5,
+            "hsn": 6, "quantity": 7, "taxable": 8, "igst": 9, "cgst": 10,
+            "sgst": 11, "invoice_total": 12,
+        }
+        columns.update(section_columns)
+        legacy_columns = {
+            "party": 0, "gstin": 2, "number": 3, "date": 4, "taxable": 8,
+            "igst": 9, "cgst": 10, "sgst": 11, "invoice_total": 12,
+        }
+        defer_invoice_total_check = (
+            dynamic_columns
+            and "invoice_total" in section_columns
+            and any(columns[field] != legacy_columns[field] for field in legacy_columns)
+        )
         unit_hint = ""
         for unit_row in rows[header_at + 1:min(next_header, header_at + 8)]:
-            candidate = text(cell(unit_row, 7))
+            candidate = text(cell(unit_row, columns["quantity"]))
             if (
                 candidate
                 and candidate.casefold() != "item"
@@ -661,15 +809,16 @@ def _parse_tax_invoice_workbook(
         if not voucher_type:
             raise DocumentError(422, f"Could not determine whether invoice section {section_index + 1} is Sales or Purchase.")
 
+        section_output_start = len(out.vouchers)
         last_draft: Draft | None = None
         for row_number in range(header_at + 1, next_header):
             row = rows[row_number]
             if not any(text(value) for value in row):
                 last_draft = None
                 continue
-            number = text(cell(row, 3))
-            when = _cell_date(cell(row, 4))
-            taxable = cell(row, 8)
+            number = text(cell(row, columns["number"]))
+            when = _cell_date(cell(row, columns["date"]))
+            taxable = cell(row, columns["taxable"])
             try:
                 taxable_value = _template_amount(taxable, row_number + 1, "Taxable", round_extra=False)
             except (ValueError, InvalidOperation):
@@ -680,10 +829,17 @@ def _parse_tax_invoice_workbook(
                 last_draft = None
                 continue
 
-            row_party = text(cell(row, 0)) if voucher_type == "Purchase" else (sales_party_ledger or "").strip()
+            source_party = text(cell(row, columns["party"]))
+            row_party = source_party if voucher_type == "Purchase" else (sales_party_ledger or "").strip()
+            row_gstin = text(cell(row, columns["gstin"]))
+            is_b2c = row_gstin.casefold() == "b2c"
+            if voucher_type == "Sales":
+                row_party = (sales_party_ledger or "").strip() if is_b2c else source_party
             row_place_of_supply = text(cell(row, 0)) if voucher_type == "Sales" else ""
-            has_item_details = any(text(cell(row, column)) for column in (5, 6, 7))
-            if not number and when is None and not text(cell(row, 0)) and not has_item_details:
+            if voucher_type == "Sales" and dynamic_columns:
+                row_place_of_supply = source_party if is_b2c else ""
+            has_item_details = any(text(cell(row, columns[field])) for field in ("item", "hsn", "quantity"))
+            if not number and when is None and not source_party and not (last_draft and has_item_details):
                 last_draft = None
                 continue
             same_party = last_draft is not None and (
@@ -712,11 +868,11 @@ def _parse_tax_invoice_workbook(
                 narration=f"{voucher_type} invoice {number or (last_draft.reference if continuation and last_draft else '')}".strip(),
                 party=party,
                 supplier_reference=(number or (last_draft.supplier_reference if continuation and last_draft else None)) if voucher_type == "Purchase" else None,
-                gstin=(text(cell(row, 2)) or (last_draft.gstin if continuation and last_draft else "")) if voucher_type == "Purchase" else "",
+                gstin=(row_gstin if not is_b2c else "") or (last_draft.gstin if continuation and last_draft else ""),
                 place_of_supply=row_place_of_supply,
                 source_company_name=owner_name,
                 source_company_gstin=owner_gstin,
-                requires_party_ledger=voucher_type == "Sales" and not bool((sales_party_ledger or "").strip()),
+                requires_party_ledger=voucher_type == "Sales" and not bool(row_party),
             )
             if not number and not continuation:
                 draft.errors.append(f"Row {row_number + 1}: invoice number is missing.")
@@ -727,7 +883,10 @@ def _parse_tax_invoice_workbook(
             if voucher_type == "Sales" and not draft.party:
                 draft.errors.append("Select a Tally party ledger for B2C sales before checking or posting.")
 
-            fields = (("taxable", 8), ("igst", 9), ("cgst", 10), ("sgst", 11))
+            fields = (
+                ("taxable", columns["taxable"]), ("igst", columns["igst"]),
+                ("cgst", columns["cgst"]), ("sgst", columns["sgst"]),
+            )
             amounts: dict[str, Decimal] = {}
             for field_name, column in fields:
                 try:
@@ -739,34 +898,34 @@ def _parse_tax_invoice_workbook(
             if taxable_amount <= 0:
                 draft.errors.append(f"Row {row_number + 1}: Taxable value must be positive.")
             taxes = {name: amounts[name] for name in ("igst", "cgst", "sgst")}
-            reported_total = cell(row, 12)
+            reported_total = cell(row, columns["invoice_total"])
+            total_from_sheet: Decimal | None = None
             if reported_total not in (None, ""):
                 try:
                     total_from_sheet = _template_amount(reported_total, row_number + 1, "Invoice total", round_extra=True)
-                    combined_tax = sum(
-                        (_template_amount(cell(row, column), row_number + 1, field_name.title(), round_extra=True)
-                         for field_name, column in (("IGST", 9), ("CGST", 10), ("SGST", 11))),
-                        Decimal("0"),
-                    )
-                    expected_tax = total_from_sheet - taxable_amount
-                    adjustment = expected_tax - combined_tax
-                    if abs(adjustment) <= Decimal("0.02") and adjustment:
-                        first_tax = next((name for name in ("igst", "cgst", "sgst") if taxes[name]), None)
-                        if first_tax is not None:
-                            taxes[first_tax] += adjustment
-                    elif total_from_sheet != taxable_amount + combined_tax:
-                        draft.errors.append(
-                            f"Row {row_number + 1}: invoice total {total_from_sheet} does not match taxable value and tax {taxable_amount + combined_tax}."
-                        )
+                    if not defer_invoice_total_check:
+                        combined_tax = sum(taxes.values(), Decimal("0"))
+                        expected_tax = total_from_sheet - taxable_amount
+                        adjustment = expected_tax - combined_tax
+                        if abs(adjustment) <= Decimal("0.02") and adjustment:
+                            first_tax = next((name for name in ("igst", "cgst", "sgst") if taxes[name]), None)
+                            if first_tax is not None:
+                                taxes[first_tax] += adjustment
+                        elif total_from_sheet != taxable_amount + combined_tax:
+                            draft.errors.append(
+                                f"Row {row_number + 1}: invoice total {total_from_sheet} does not match taxable value and tax {taxable_amount + combined_tax}."
+                            )
                 except ValueError as exc:
                     draft.errors.append(str(exc))
+                    total_from_sheet = None
+            draft.invoice_total = total_from_sheet
             total = taxable_amount + sum(taxes.values(), Decimal("0"))
 
             is_purchase = voucher_type == "Purchase"
-            stock_item = text(cell(row, 5))
+            stock_item = text(cell(row, columns["item"]))
             if stock_item:
                 try:
-                    quantity = _template_amount(cell(row, 7), row_number + 1, "Quantity", places=4)
+                    quantity = _template_amount(cell(row, columns["quantity"]), row_number + 1, "Quantity", places=4)
                     if quantity <= 0:
                         raise ValueError(f"Row {row_number + 1}: Quantity must be positive for stock item '{stock_item}'.")
                     unit = unit_hint
@@ -780,7 +939,8 @@ def _parse_tax_invoice_workbook(
                         rate=rate,
                         amount=taxable_amount,
                         direction="in" if is_purchase else "out",
-                        hsn_code=text(cell(row, 6)),
+                        hsn_code=text(cell(row, columns["hsn"])),
+                        accounting_ledger_candidates=_MAIN_LEDGER_CANDIDATES[voucher_type],
                     ))
                 except ValueError as exc:
                     draft.errors.append(str(exc))
@@ -794,7 +954,10 @@ def _parse_tax_invoice_workbook(
                 (taxes["sgst"], _tax_candidates(voucher_type, "sgst"), is_purchase),
             ):
                 if amount:
-                    draft.lines.append(Line(candidates[0], amount, debit, ledger_candidates=candidates))
+                    draft.lines.append(Line(
+                        candidates[0], amount, debit, ledger_candidates=candidates,
+                        is_inventory_accounting=bool(stock_item) and candidates == _MAIN_LEDGER_CANDIDATES[voucher_type],
+                    ))
             if party and total:
                 draft.lines.append(Line(party, total, not is_purchase, is_party=True))
             elif voucher_type == "Sales" and not party:
@@ -813,13 +976,39 @@ def _parse_tax_invoice_workbook(
                         combined_lines[key] = line
                 last_draft.lines = list(combined_lines.values())
                 last_draft.errors.extend(draft.errors)
+                if last_draft.invoice_total is None:
+                    last_draft.invoice_total = draft.invoice_total
             else:
                 out.vouchers.append(draft)
                 last_draft = draft
             if len(out.vouchers) > MAX_VOUCHERS:
                 raise DocumentError(422, f"The sheet has more than {MAX_VOUCHERS} vouchers; split the file.")
 
-        for draft in out.vouchers:
+        section_vouchers = out.vouchers[section_output_start:]
+        if defer_invoice_total_check:
+            for draft in section_vouchers:
+                if draft.invoice_total is None:
+                    continue
+                computed_total = sum((line.amount for line in draft.lines if not line.is_party), Decimal("0"))
+                difference = draft.invoice_total - computed_total
+                if abs(difference) <= Decimal("1.00"):
+                    if difference:
+                        party_line = next((line for line in draft.lines if line.is_party), None)
+                        if party_line:
+                            party_line.amount += difference
+                        is_purchase = draft.voucher_type == "Purchase"
+                        rounding_candidates = ("Round Off", "Rounding Off", "Rounded Off")
+                        draft.lines.insert(
+                            max(0, len(draft.lines) - 1),
+                            Line(rounding_candidates[0], abs(difference),
+                                     is_purchase if difference > 0 else not is_purchase,
+                                 ledger_candidates=rounding_candidates),
+                        )
+                else:
+                    draft.errors.append(
+                        f"Invoice total {draft.invoice_total} does not match taxable value and reported tax {computed_total}."
+                    )
+        for draft in section_vouchers:
             validate(draft)
 
     out.warnings.append("Contiguous rows with the same invoice number and date, plus blank invoice continuation rows, are grouped into one voucher. Rows with different invoice numbers remain separate.")
@@ -832,6 +1021,560 @@ def _parse_tax_invoice_workbook(
     return out
 
 
+def _gst_return_columns(header: list[Any]) -> dict[str, int]:
+    columns: dict[str, int] = {}
+    gstin_candidates: list[tuple[int, int]] = []
+    for index, value in enumerate(header):
+        key = _header_key(value)
+        if not key:
+            continue
+        is_rate_column = "rate" in key.split()
+        if ("gstin" in key or "gstn" in key) and not any(word in key for word in ("my gstin", "recipient gstin")):
+            priority = 0 if "supplier" in key or "counterparty" in key else 1
+            gstin_candidates.append((priority, index))
+        if key in {
+            "supplier name", "supplier trade name", "trade name of supplier", "supplier legal name",
+            "name of supplier", "trade legal name", "dealers name", "dealer name",
+            "trade legal name of supplier", "trade legal name",
+        } or ("supplier" in key and ("name" in key or "trade name" in key)):
+            columns.setdefault("party", index)
+        elif key in {"party", "party name", "trade name", "counterparty name", "supplier", "name"}:
+            columns.setdefault("party", index)
+        if ("invoice no" in key or "invoice number" in key or key in {"inv no", "document number"}) and not any(
+            word in key for word in ("original", "revised", "amended")
+        ):
+            columns.setdefault("number", index)
+        if ("invoice date" in key or "date of invoice" in key or key in {"invoice dt", "document date"}) and not any(
+            word in key for word in ("original", "revised", "amended")
+        ):
+            columns.setdefault("date", index)
+        if ("taxable" in key and ("value" in key or "amount" in key)) or key in {"tax val", "taxable val"}:
+            columns.setdefault("taxable", index)
+        if "invoice value" in key or key in {"total invoice value", "invoice amount", "total document value"}:
+            columns.setdefault("invoice_total", index)
+        if key in {"document type", "doc type"}:
+            columns.setdefault("document_type", index)
+        if key in {"pos", "place of supply", "state place of supply"}:
+            columns.setdefault("place", index)
+        if ("igst" in key or "integrated tax" in key) and not is_rate_column:
+            columns.setdefault("igst", index)
+        if ("cgst" in key or "central tax" in key) and "sgst" not in key and not is_rate_column:
+            columns.setdefault("cgst", index)
+        if ("sgst" in key or "state ut tax" in key) and "cgst" not in key and not is_rate_column:
+            columns.setdefault("sgst", index)
+        if (("cgst" in key and "sgst" in key) or "cgst sgst" in key) and not is_rate_column:
+            columns.setdefault("cgst_sgst", index)
+        if "cess" in key and not is_rate_column:
+            columns.setdefault("cess", index)
+    if gstin_candidates:
+        columns["gstin"] = min(gstin_candidates)[1]
+    return columns
+
+
+def _gst_table_header(rows: list[list[Any]], start: int) -> tuple[int, dict[str, int]] | None:
+    required = {"gstin", "number", "date", "taxable"}
+    taxes = {"igst", "cgst", "sgst", "cgst_sgst", "cess"}
+
+    columns = _gst_return_columns(rows[start])
+    if required <= columns.keys() and taxes.intersection(columns):
+        return start + 1, columns
+    if start + 1 >= len(rows):
+        return None
+
+    first, second = rows[start], rows[start + 1]
+    width = max(len(first), len(second))
+    combined = []
+    for index in range(width):
+        parent = str(first[index] or "").strip() if index < len(first) else ""
+        child = str(second[index] or "").strip() if index < len(second) else ""
+        combined.append(f"{parent} {child}".strip())
+    columns = _gst_return_columns(combined)
+    if required <= columns.keys() and taxes.intersection(columns):
+        return start + 2, columns
+    return None
+
+
+def _gst_sales_csv_columns(header: list[Any]) -> dict[str, int]:
+    columns = _gst_return_columns(header)
+    keys = [_header_key(value) for value in header]
+
+    party_names = {
+        "buyer name", "customer name", "name of customer", "recipient name", "receiver name",
+        "trade name of recipient", "outlet name",
+    }
+    for index, key in enumerate(keys):
+        if key in party_names:
+            columns["party"] = index
+            break
+    if "party" not in columns:
+        return {}
+
+    gstin_candidates = [
+        (0 if any(word in key for word in ("recipient", "receiver", "customer", "buyer")) else 1, index)
+        for index, key in enumerate(keys)
+        if "gstin" in key or "gstn" in key
+    ]
+    if gstin_candidates:
+        columns["gstin"] = min(gstin_candidates)[1]
+
+    taxable_candidates = [
+        (0 if key in {"taxable", "tax val", "taxable val"} else 1 if "taxable" in key else 2, index)
+        for index, key in enumerate(keys)
+        if key in {"taxable", "tax val", "taxable val", "base value"}
+        or ("taxable" in key and ("value" in key or "amount" in key))
+    ]
+    if taxable_candidates:
+        columns["taxable"] = min(taxable_candidates)[1]
+
+    for tax, aliases in {
+        "igst": ("igst", "integrated tax"),
+        "cgst": ("cgst", "central tax"),
+        "sgst": ("sgst", "state ut tax", "state tax"),
+        "cess": ("cess",),
+    }.items():
+        candidates = [
+            (0 if "amount" in key else 1 if key in aliases else 2, index)
+            for index, key in enumerate(keys)
+            if any(alias in key for alias in aliases) and "rate" not in key.split()
+        ]
+        if candidates:
+            columns[tax] = min(candidates)[1]
+    return columns
+
+
+def _parse_gst_sales_csv(data: bytes, filename: str) -> Parsed | None:
+    if not filename.lower().endswith(".csv"):
+        return None
+    rows = _read_rows(data, filename)
+    if len(rows) > MAX_ROWS:
+        raise DocumentError(422, f"The sheet has {len(rows)} rows; at most {MAX_ROWS} can be imported at once.")
+
+    filename_key = _header_key(filename)
+    workbook_text = " ".join(
+        [filename, *(str(value or "") for row in rows[:30] for value in row[:40])]
+    ).casefold()
+    normalized_text = _header_key(workbook_text)
+    is_gst_export = bool(
+        re.search(r"\br1\b", filename_key)
+        or "gstr 1" in normalized_text
+        or "gstr format" in normalized_text
+        or "gstin uin" in normalized_text
+    )
+    if not is_gst_export:
+        return None
+
+    header_at = None
+    columns: dict[str, int] = {}
+    for index, row in enumerate(rows[:30]):
+        candidate = _gst_sales_csv_columns(row)
+        if {"party", "gstin", "number", "date", "taxable"} <= candidate.keys() and {
+            "igst", "cgst", "sgst", "cess"
+        }.intersection(candidate):
+            header_at, columns = index, candidate
+            break
+    if header_at is None:
+        return Parsed(vouchers=[], warnings=[
+            "No supported GSTR-1 B2B invoice header was found; include customer, GSTIN, invoice number/date, taxable value, and tax columns."
+        ])
+
+    def value(row: list[Any], field: str) -> Any:
+        index = columns.get(field)
+        return row[index] if index is not None and index < len(row) else None
+
+    records: dict[tuple[str, str, date | None] | tuple[str, int], dict[str, Any]] = {}
+    for row_number, row in enumerate(rows[header_at + 1:], start=header_at + 2):
+        if not any(str(cell or "").strip() for cell in row):
+            continue
+        first_value = next((cell for cell in row if str(cell or "").strip()), None)
+        if _header_key(first_value) in {"total", "grand total", "subtotal", "sub total"}:
+            continue
+        number = str(value(row, "number") or "").strip()
+        when = _cell_date(value(row, "date"))
+        party = str(value(row, "party") or "").strip()
+        gstin = str(value(row, "gstin") or "").strip()
+        taxable_value = value(row, "taxable")
+        raw_taxes = {name: value(row, name) for name in ("igst", "cgst", "sgst", "cess")}
+        if not any(item not in (None, "") for item in (taxable_value, *raw_taxes.values())):
+            continue
+        if not number and when is None and not party and not gstin:
+            continue
+
+        identity: tuple[str, str, date | None] | tuple[str, int]
+        identity = (gstin.casefold(), number.casefold(), when) if number or when else ("row", row_number)
+        record = records.setdefault(identity, {
+            "number": number,
+            "date": when,
+            "party": party,
+            "gstin": gstin,
+            "place": str(value(row, "place") or "").strip(),
+            "taxable": Decimal("0"),
+            "taxes": {name: Decimal("0") for name in ("igst", "cgst", "sgst", "cess")},
+            "invoice_total": None,
+            "errors": [],
+            "row": row_number,
+        })
+        if not record["party"] and party:
+            record["party"] = party
+        if not record["gstin"] and gstin:
+            record["gstin"] = gstin
+        if not record["place"] and value(row, "place"):
+            record["place"] = str(value(row, "place")).strip()
+
+        try:
+            record["taxable"] += _template_amount(taxable_value, row_number, "Taxable value")
+        except ValueError as exc:
+            record["errors"].append(str(exc))
+        for tax, raw_amount in raw_taxes.items():
+            try:
+                record["taxes"][tax] += _template_amount(raw_amount, row_number, tax.upper(), round_extra=True)
+            except ValueError as exc:
+                record["errors"].append(str(exc))
+
+        invoice_total = value(row, "invoice_total")
+        if record["invoice_total"] is None and invoice_total not in (None, ""):
+            try:
+                record["invoice_total"] = _template_amount(invoice_total, row_number, "Invoice value", round_extra=True)
+            except ValueError as exc:
+                record["errors"].append(str(exc))
+
+    output = Parsed(vouchers=[])
+    for record in records.values():
+        index = len(output.vouchers) + 1
+        draft = Draft(
+            index=index,
+            voucher_type="Sales",
+            date=record["date"],
+            reference=record["number"] or f"GSTR1-{index}",
+            narration=f"Sales invoice {record['number']}".strip(),
+            party=record["party"],
+            gstin=record["gstin"],
+            place_of_supply=record["place"],
+            invoice_total=record["invoice_total"],
+            errors=list(record["errors"]),
+        )
+        if not record["number"]:
+            draft.errors.append(f"Row {record['row']}: invoice number is missing.")
+        if record["date"] is None:
+            draft.errors.append(f"Row {record['row']}: invoice date is missing or not understood.")
+        if not record["party"]:
+            draft.errors.append(f"Row {record['row']}: customer name is missing.")
+        if not record["gstin"]:
+            draft.errors.append(f"Row {record['row']}: customer GSTIN is missing.")
+        if record["taxable"] <= 0:
+            draft.errors.append(f"Row {record['row']}: Taxable value must be positive.")
+
+        amounts = {"taxable": record["taxable"], **record["taxes"]}
+        for tax, amount in amounts.items():
+            if amount:
+                candidates = _MAIN_LEDGER_CANDIDATES["Sales"] if tax == "taxable" else _tax_candidates("Sales", tax)
+                draft.lines.append(Line(candidates[0], amount, False, ledger_candidates=candidates))
+        computed_total = sum((line.amount for line in draft.lines), Decimal("0"))
+        party_total = record["invoice_total"] or computed_total
+        if record["invoice_total"] is not None:
+            difference = record["invoice_total"] - computed_total
+            if abs(difference) <= Decimal("1.00"):
+                if difference:
+                    rounding_candidates = ("Round Off", "Rounding Off", "Rounded Off")
+                    draft.lines.append(Line(rounding_candidates[0], abs(difference), difference < 0,
+                                            ledger_candidates=rounding_candidates))
+            else:
+                draft.errors.append(
+                    f"Invoice value {record['invoice_total']} does not match taxable value and reported tax {computed_total}; review the source CSV."
+                )
+        if party_total > 0 and draft.party:
+            draft.lines.append(Line(draft.party, party_total, True, is_party=True))
+        validate(draft)
+        output.vouchers.append(draft)
+        if len(output.vouchers) > MAX_VOUCHERS:
+            raise DocumentError(422, f"The CSV has more than {MAX_VOUCHERS} invoices; split the file.")
+
+    if output.vouchers:
+        output.warnings.append(
+            "GSTR-1 B2B rows were imported as Sales vouchers. Review customer and output-tax ledgers before posting."
+        )
+        output.warnings.append(
+            "Credit/debit notes, amendments, B2C rows, and GST summary rows are not imported by this workflow; review those separately."
+        )
+    else:
+        output.warnings.append("No invoice rows were found in the supported GSTR-1 B2B CSV.")
+    return output
+
+
+_GST_IGNORED_SHEETS = ("amend", "b2ba", "note", "credit debit", "summary", "ratewise", "b2c", "tds", "isd", "eco")
+
+
+def _parse_gst_return_workbook(data: bytes, filename: str) -> Parsed | None:
+    if not filename.lower().endswith((".xlsx", ".xls")):
+        return None
+    sheets = _read_excel_sheets(data, filename)
+    gst_markers = ("gstr", "return period", "tax period", "gstin :", "gstin of supplier")
+    workbook_text = " ".join(
+        [filename, *(name for name, _ in sheets)]
+        + [
+            str(value or "")
+            for _, rows in sheets
+            for row in rows[:20]
+            for value in row[:30]
+        ]
+    ).casefold()
+    normalized_workbook_text = _header_key(workbook_text)
+    if not any(marker in normalized_workbook_text for marker in gst_markers if marker != "gstin :") and not re.search(
+        r"\b2[ab]\b", normalized_workbook_text
+    ) and not re.search(
+        r"\bgstin\s*:", workbook_text
+    ):
+        return None
+    total_rows = sum(len(rows) for _, rows in sheets)
+    if total_rows > MAX_ROWS:
+        raise DocumentError(422, f"The workbook has {total_rows} rows across its sheets; at most {MAX_ROWS} can be imported at once.")
+
+    tables: list[tuple[str, list[list[Any]], int, int, dict[str, int]]] = []
+    ignored_sheets: set[str] = set()
+    for sheet_name, rows in sheets:
+        normalized_sheet = _header_key(sheet_name)
+        excluded = (
+            any(term in normalized_sheet for term in _GST_IGNORED_SHEETS)
+            or normalized_sheet.startswith("cdn")
+        )
+        if excluded:
+            if any(_gst_return_columns(row).get("number") is not None for row in rows[:100]):
+                ignored_sheets.add(sheet_name)
+            continue
+        for header_at in range(min(len(rows), 100)):
+            header = _gst_table_header(rows, header_at)
+            if header:
+                data_at, columns = header
+                tables.append((sheet_name, rows, header_at, data_at, columns))
+                break
+
+    if not tables:
+        if any(
+            len(rows[0]) >= 2
+            and _header_key(rows[0][0]) == "particulars"
+            and _header_key(rows[0][1]) in {"no of vouchers", "number of vouchers"}
+            for _, rows in sheets if rows
+        ):
+            return Parsed(vouchers=[], warnings=[
+                "This GSTR-1 file contains period summary totals, not invoice-level details. Export the B2B invoice details and import that file to create Tally vouchers."
+            ])
+        return Parsed(vouchers=[], warnings=[
+            "No supported GST B2B invoice table was found; check that the workbook contains invoice-level B2B rows."
+        ])
+    skipped_itemwise = any("itemwise" in _header_key(name) or "line item" in _header_key(name) for name, *_ in tables)
+    if skipped_itemwise:
+        tables = [
+            table for table in tables
+            if "itemwise" not in _header_key(table[0]) and "line item" not in _header_key(table[0])
+        ] or tables
+
+    output = Parsed(vouchers=[])
+    seen_invoices: set[tuple[str, str, date | None]] = set()
+    skipped_duplicates = False
+
+    missing_invoice_values = False
+    for sheet_name, rows, header_at, data_at, columns in tables:
+        next_header = next(
+            (
+                index for index in range(data_at, len(rows))
+                if _gst_table_header(rows, index) is not None
+            ),
+            len(rows),
+        )
+        records: dict[tuple[str, str, date | None] | tuple[str, int], dict[str, Any]] = {}
+        last_identity: tuple[str, str, date | None] | None = None
+
+        def value(row: list[Any], field: str) -> Any:
+            index = columns.get(field)
+            return row[index] if index is not None and index < len(row) else None
+
+        for row_number, row in enumerate(rows[data_at:next_header], start=data_at + 1):
+            if not any(str(cell or "").strip() for cell in row):
+                continue
+            first_value = next((cell for cell in row if str(cell or "").strip()), None)
+            if _header_key(first_value) in {"total", "grand total", "subtotal", "sub total"}:
+                continue
+
+            number = str(value(row, "number") or "").strip()
+            document_type = str(value(row, "document_type") or "").strip().casefold()
+            if "cdn" in _header_key(sheet_name) and not document_type:
+                ignored_sheets.add(sheet_name)
+                continue
+            if document_type and any(term in document_type for term in ("credit", "debit", "note", "amend")):
+                ignored_sheets.add(sheet_name)
+                continue
+            if "cdn" in _header_key(sheet_name) and document_type and "invoice" not in document_type:
+                ignored_sheets.add(sheet_name)
+                continue
+            when = _cell_date(value(row, "date"))
+            party = str(value(row, "party") or "").strip()
+            gstin = str(value(row, "gstin") or "").strip()
+            raw_taxable = value(row, "taxable")
+            raw_tax_values = {
+                name: value(row, name) for name in ("igst", "cgst", "sgst", "cess")
+            }
+            raw_combined_tax = value(row, "cgst_sgst")
+            has_amount = any(
+                item not in (None, "") for item in (raw_taxable, *raw_tax_values.values(), raw_combined_tax)
+            )
+            if (not number or when is None) and last_identity is not None and has_amount:
+                previous = records.get(last_identity)
+                if previous is not None and (
+                    not number or number.casefold() == previous["number"].casefold()
+                ) and (
+                    when is None or when == previous["date"]
+                ) and (
+                    not party or party.casefold() == previous["party"].casefold()
+                ) and (
+                    not gstin or gstin.casefold() == previous["gstin"].casefold()
+                ):
+                    number = number or previous["number"]
+                    when = when or previous["date"]
+                    party = party or previous["party"]
+                    gstin = gstin or previous["gstin"]
+            if not has_amount or (not number and not when and not party and not gstin):
+                continue
+
+            identity: tuple[str, str, date | None] | tuple[str, int]
+            if number or when:
+                identity = (gstin.casefold(), number.casefold(), when)
+            else:
+                identity = ("row", row_number)
+            if isinstance(identity, tuple) and len(identity) == 3:
+                last_identity = identity
+            record = records.get(identity)
+            if record is None:
+                record = {
+                    "number": number,
+                    "date": when,
+                    "party": party,
+                    "gstin": gstin,
+                    "place": str(value(row, "place") or "").strip(),
+                    "taxable": Decimal("0"),
+                    "taxes": {name: Decimal("0") for name in ("igst", "cgst", "sgst", "cess")},
+                    "invoice_total": None,
+                    "errors": [],
+                    "row": row_number,
+                }
+                records[identity] = record
+            elif not record["party"] and party:
+                record["party"] = party
+            elif not record["place"] and value(row, "place"):
+                record["place"] = str(value(row, "place")).strip()
+
+            try:
+                taxable = _template_amount(raw_taxable, row_number, "Taxable value")
+            except (ValueError, InvalidOperation) as exc:
+                record["errors"].append(str(exc) if isinstance(exc, ValueError) else f"Row {row_number}: taxable value is not a number.")
+                taxable = Decimal("0")
+            record["taxable"] += taxable
+            for name in ("igst", "cgst", "sgst", "cess"):
+                try:
+                    amount = _template_amount(raw_tax_values[name], row_number, name.upper(), round_extra=True)
+                except (ValueError, InvalidOperation) as exc:
+                    record["errors"].append(str(exc) if isinstance(exc, ValueError) else f"Row {row_number}: {name.upper()} is not a number.")
+                    amount = Decimal("0")
+                record["taxes"][name] += amount
+
+            if raw_combined_tax not in (None, "") and "cgst" not in columns and "sgst" not in columns:
+                try:
+                    combined = _template_amount(raw_combined_tax, row_number, "CGST + SGST", round_extra=True)
+                    if combined % Decimal("0.02"):
+                        record["errors"].append(
+                            f"Row {row_number}: combined CGST and SGST cannot be split evenly to paise; check the GST report."
+                        )
+                    else:
+                        record["taxes"]["cgst"] += combined / 2
+                        record["taxes"]["sgst"] += combined / 2
+                except (ValueError, InvalidOperation) as exc:
+                    record["errors"].append(str(exc) if isinstance(exc, ValueError) else f"Row {row_number}: combined CGST and SGST is not a number.")
+
+            raw_total = value(row, "invoice_total")
+            if record["invoice_total"] is None and raw_total not in (None, ""):
+                try:
+                    record["invoice_total"] = _template_amount(raw_total, row_number, "Invoice value", round_extra=True)
+                except (ValueError, InvalidOperation) as exc:
+                    record["errors"].append(str(exc) if isinstance(exc, ValueError) else f"Row {row_number}: invoice value is not a number.")
+
+        for identity, record in records.items():
+            if identity in seen_invoices:
+                skipped_duplicates = True
+                continue
+            if len(identity) == 3:
+                seen_invoices.add(identity)
+            voucher_index = len(output.vouchers) + 1
+            draft = Draft(
+                index=voucher_index,
+                voucher_type="Purchase",
+                date=record["date"],
+                reference=record["number"] or f"GST-{voucher_index}",
+                narration=f"Purchase invoice {record['number']}".strip(),
+                party=record["party"],
+                supplier_reference=record["number"] or None,
+                gstin=record["gstin"],
+                place_of_supply=record["place"],
+                invoice_total=record["invoice_total"],
+                errors=list(record["errors"]),
+            )
+            if not record["number"]:
+                draft.errors.append(f"Row {record['row']}: invoice number is missing.")
+            if record["date"] is None:
+                draft.errors.append(f"Row {record['row']}: invoice date is missing or not understood.")
+            if not record["party"]:
+                draft.errors.append(f"Row {record['row']}: supplier name is missing.")
+            if not record["gstin"]:
+                draft.errors.append(f"Row {record['row']}: supplier GSTIN is missing.")
+            if record["taxable"] <= 0:
+                draft.errors.append(f"Row {record['row']}: Taxable value must be positive.")
+            amounts = {"taxable": record["taxable"], **record["taxes"]}
+            for name in ("taxable", "igst", "cgst", "sgst", "cess"):
+                amount = amounts[name]
+                if amount:
+                    candidates = _MAIN_LEDGER_CANDIDATES["Purchase"] if name == "taxable" else _tax_candidates("Purchase", name)
+                    draft.lines.append(Line(candidates[0], amount, True, ledger_candidates=candidates))
+
+            computed_total = sum((line.amount for line in draft.lines), Decimal("0"))
+            supplier_total = record["invoice_total"]
+            missing_invoice_values = missing_invoice_values or supplier_total is None
+            party_total = computed_total
+            if supplier_total is not None:
+                difference = supplier_total - computed_total
+                if abs(difference) <= Decimal("1.00"):
+                    if difference:
+                        rounding_candidates = ("Round Off", "Rounding Off", "Rounded Off")
+                        draft.lines.append(Line(rounding_candidates[0], abs(difference), difference > 0,
+                                                ledger_candidates=rounding_candidates))
+                    party_total = supplier_total
+                else:
+                    draft.errors.append(
+                        f"Invoice value {supplier_total} does not match taxable value and reported tax {computed_total}; review the source workbook."
+                    )
+            if party_total > 0 and draft.party:
+                draft.lines.append(Line(draft.party, party_total, False, is_party=True))
+            validate(draft)
+            output.vouchers.append(draft)
+            if len(output.vouchers) > MAX_VOUCHERS:
+                raise DocumentError(422, f"The workbook has more than {MAX_VOUCHERS} invoices; split the file.")
+
+    if not output.vouchers:
+        output.warnings.append("No invoice rows were found in the supported GST B2B invoice sheets.")
+        return output
+    output.warnings.append(
+        "GST B2B invoice rows were imported as Purchase vouchers. Review supplier ledgers, GST ledgers, and invoice totals before posting."
+    )
+    output.warnings.append(
+        "Credit/debit notes, amended invoices, B2C rows, and GST summary sheets are not imported by this workflow; review those separately."
+    )
+    if skipped_itemwise:
+        output.warnings.append("Item-wise tabs were skipped when an invoice-level summary tab was available, to avoid duplicate vouchers.")
+    if skipped_duplicates:
+        output.warnings.append("Duplicate invoice rows from repeated workbook sheets were skipped.")
+    if ignored_sheets:
+        output.warnings.append("Non-invoice GST sections were skipped: " + ", ".join(sorted(ignored_sheets)) + ".")
+    if missing_invoice_values:
+        output.warnings.append("Some invoice rows do not contain a printed invoice value; totals use taxable value plus reported GST.")
+    return output
+
+
 def parse_sheet(
     data: bytes,
     filename: str,
@@ -839,7 +1582,15 @@ def parse_sheet(
     name_hint: str,
     sales_party_ledger: str | None = None,
     column_mapping: dict[str, str] | None = None,
+    import_gst_return: bool = False,
 ) -> Parsed:
+    if import_gst_return and column_mapping is None:
+        gst_sales_csv = _parse_gst_sales_csv(data, filename)
+        if gst_sales_csv is not None:
+            return gst_sales_csv
+        gst_return = _parse_gst_return_workbook(data, filename)
+        if gst_return is not None:
+            return gst_return
     rows = _read_rows(data, filename)
     if len(rows) > MAX_ROWS:
         raise DocumentError(422, f"The sheet has {len(rows)} rows; at most {MAX_ROWS} can be imported at once.")
@@ -1011,33 +1762,66 @@ def _pdf_header(text: str) -> dict[str, Any] | None:
     if date_match:
         invoice_date = _cell_date(date_match.group(1))
     if not invoice_number or invoice_date is None:
+        invoice_label = re.compile(r"\bInvoice\s*(?:No\.?|Number|#)\b", re.I)
+        date_value_pattern = re.compile(
+            r"\b\d{1,2}[-/ ](?:\d{1,2}|[A-Za-z]{3,9})[-/ ]\d{2,4}\b",
+            re.I,
+        )
         for index, line in enumerate(lines):
-            if not re.search(r"\bInvoice\s*(?:No\.?|Number|#)\b", line, re.I) or not re.search(r"\b(?:Dated|Invoice\s+Date)\b", line, re.I):
+            if not invoice_label.search(line):
                 continue
-            for value_line in lines[index + 1:index + 5]:
+            for value_line in lines[index + 1:index + 13]:
                 dated_value = re.search(
                     r"\b(?P<number>[A-Z0-9][A-Z0-9/-]*)\s+(?P<date>\d{1,2}[-/](?:\d{1,2}|[A-Za-z]{3,9})[-/]\d{2,4})\b",
                     value_line,
                     re.I,
                 )
                 if dated_value:
-                    if not invoice_number or invoice_number.casefold() in {"e-way", "bill"}:
+                    if not invoice_number or invoice_number.casefold() in {"dated", "date", "e-way", "bill"}:
                         invoice_number = dated_value.group("number")
                     if invoice_date is None:
                         invoice_date = _cell_date(dated_value.group("date"))
                     if invoice_number and invoice_date:
                         break
-                cells = [cell.strip() for cell in re.split(r"\s{2,}", value_line.strip()) if cell.strip()]
-                date_index = next((i for i, cell in enumerate(cells) if _cell_date(cell) is not None), None)
-                if date_index is None:
-                    continue
                 if invoice_date is None:
-                    invoice_date = _cell_date(cells[date_index])
-                if not invoice_number and date_index:
-                    invoice_number = cells[date_index - 1]
-                break
+                    date_value = date_value_pattern.search(value_line)
+                    if date_value:
+                        invoice_date = _cell_date(date_value.group())
+                if not invoice_number:
+                    number_value = re.fullmatch(r"\s*([A-Z0-9][A-Z0-9/-]*)\s*", value_line)
+                    if number_value and any(character.isdigit() for character in number_value.group(1)):
+                        invoice_number = number_value.group(1)
             if invoice_number and invoice_date:
                 break
+        if not invoice_number or invoice_date is None:
+            header_end = next(
+                (
+                    line_index
+                    for line_index in range(invoice_marker + 1, len(lines))
+                    if re.search(
+                        r"\b(?:GSTIN\s*/?\s*UIN|Consignee\s*\(|Buyer\s*\(|Billed\s+to|"
+                        r"Sl\.?\s*(?:No|Description)|Description\s+of\s+Goods)\b",
+                        lines[line_index],
+                        re.I,
+                    )
+                ),
+                min(len(lines), invoice_marker + 12),
+            )
+            header_date_pattern = re.compile(
+                r"\b(?P<number>[A-Z0-9][A-Z0-9/-]*)\s+"
+                r"(?P<date>\d{1,2}[-/](?:\d{1,2}|[A-Za-z]{3,9})[-/]\d{2,4})\b",
+                re.I,
+            )
+            for value_line in lines[invoice_marker + 1:header_end]:
+                match = header_date_pattern.search(value_line)
+                if not match or not any(character.isdigit() for character in match.group("number")):
+                    continue
+                if not invoice_number:
+                    invoice_number = match.group("number")
+                if invoice_date is None:
+                    invoice_date = _cell_date(match.group("date"))
+                if invoice_number and invoice_date:
+                    break
 
     gstins = list(dict.fromkeys(match.upper() for match in _PDF_GSTIN.findall(text)))
     if gstins:
@@ -1145,9 +1929,16 @@ def _pdf_header(text: str) -> dict[str, Any] | None:
             (i for i, line in enumerate(lines) if _PDF_GSTIN.search(line)),
             len(lines),
         )
+        for line in lines[invoice_marker + 1:first_gstin_index]:
+            supplier_label = re.search(r"\bInvoice\s*(?:No\.?|Number|#)", line, re.I)
+            if supplier_label:
+                candidate = _pdf_first_column(line[:supplier_label.start()])
+                if candidate and not re.search(r"\b(?:TAX\s+)?INVOICE\b", candidate, re.I):
+                    seller_name = candidate
+                    break
         seller_search_end = first_gstin_index if first_gstin_index > invoice_marker else min(len(lines), invoice_marker + 12)
         seller_parts: list[str] = []
-        for line in lines[invoice_marker + 1:seller_search_end]:
+        for line in lines[invoice_marker + 1:seller_search_end] if not seller_name else []:
             cells = [cell.strip() for cell in re.split(r"\s{2,}", line.strip()) if cell.strip()]
             candidate = cells[0] if cells else ""
             if len(cells) > 1 and all(cell == cell.upper() and not re.search(r"\d", cell) for cell in cells):
@@ -1165,7 +1956,14 @@ def _pdf_header(text: str) -> dict[str, Any] | None:
                 seller_parts.append(candidate)
             elif seller_parts:
                 break
-        seller_name = " ".join(seller_parts[:2])
+        if seller_parts:
+            seller_name = " ".join(seller_parts[:2])
+    if not seller_name:
+        for line in lines:
+            declaration_seller = re.search(r"\bfor\s+(M\s*/\s*S\s+.+?)(?:\s{2,}|$)", line, re.I)
+            if declaration_seller:
+                seller_name = " ".join(declaration_seller.group(1).split())
+                break
     return {
         "number": invoice_number,
         "date": invoice_date,
@@ -1181,13 +1979,16 @@ def _pdf_amount(value: str) -> Decimal:
     return Decimal(value.replace(",", "")).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def _pdf_summary(pages: list[str]) -> tuple[Decimal, dict[str, Decimal], Decimal | None, Decimal | None, Decimal | None]:
+def _pdf_summary(
+    pages: list[str], expected_quantity: Decimal | None = None,
+) -> tuple[Decimal, dict[str, Decimal], Decimal | None, Decimal | None, Decimal | None, bool]:
     discount = Decimal("0")
     taxes: dict[str, Decimal] = {}
     printed_rounding: Decimal | None = None
     grand_total: Decimal | None = None
     grand_quantity: Decimal | None = None
-    for line in "\n".join(pages).splitlines():
+    lines = [line.replace("|", " ") for line in "\n".join(pages).splitlines()]
+    for line in lines:
         amount_match = re.search(rf"({_PDF_MONEY})\s*$", line)
         if not amount_match:
             continue
@@ -1232,14 +2033,35 @@ def _pdf_summary(pages: list[str]) -> tuple[Decimal, dict[str, Decimal], Decimal
             taxes[tax_name] = taxes.get(tax_name, Decimal("0")) + amount
             continue
         tally_total_match = re.match(
-            rf"\s*Total\s+({_PDF_NUMBER})\s+[A-Z][A-Z.]*\s+(?:Rs\.?\s*)?(?:₹\s*)?{_PDF_MONEY}\s*$",
+            rf"\s*Total\s+({_PDF_NUMBER})\s+[A-Z][A-Z.]*\s+(?:Rs\.?\s*)?(?:₹|\(cid:\d+\))?\s*{_PDF_MONEY}\s*$",
             line,
             re.I,
         )
         if tally_total_match:
             grand_total = amount
             grand_quantity = Decimal(tally_total_match.group(1).replace(",", ""))
-    return discount, taxes, printed_rounding, grand_total, grand_quantity
+
+    inferred_grand_total = False
+    if grand_total is None and expected_quantity is not None:
+        item_patterns = (_PDF_ITEM, _PDF_TALLY_ITEM_LIST_PRICE, _PDF_TALLY_ITEM, _PDF_TALLY_ITEM_NO_HSN)
+        total_quantity_pattern = re.compile(
+            rf"(?<![\d.,])(?P<quantity>{_PDF_NUMBER})\s*(?P<unit>[A-Z][A-Z.]*)\b",
+            re.I,
+        )
+        for line in lines:
+            if any(pattern.match(line) for pattern in item_patterns):
+                continue
+            quantity_match = total_quantity_pattern.search(line)
+            amount_match = re.search(rf"({_PDF_MONEY})\s*$", line)
+            if not quantity_match or not amount_match:
+                continue
+            quantity = Decimal(quantity_match.group("quantity").replace(",", ""))
+            if quantity == expected_quantity:
+                grand_total = _pdf_amount(amount_match.group(1))
+                grand_quantity = quantity
+                inferred_grand_total = True
+                break
+    return discount, taxes, printed_rounding, grand_total, grand_quantity, inferred_grand_total
 
 
 def parse_invoice_pdf_pages(
@@ -1294,11 +2116,12 @@ def parse_invoice_pdf_pages(
         errors: list[str] = []
         for page_number, page_text in enumerate(group_pages, start=1):
             for line in page_text.splitlines():
+                normalized_line = line.replace("|", " ")
                 match = (
-                    _PDF_ITEM.match(line)
-                    or _PDF_TALLY_ITEM_LIST_PRICE.match(line)
-                    or _PDF_TALLY_ITEM.match(line)
-                    or _PDF_TALLY_ITEM_NO_HSN.match(line)
+                    _PDF_ITEM.match(normalized_line)
+                    or _PDF_TALLY_ITEM_LIST_PRICE.match(normalized_line)
+                    or _PDF_TALLY_ITEM.match(normalized_line)
+                    or _PDF_TALLY_ITEM_NO_HSN.match(normalized_line)
                 )
                 if not match:
                     continue
@@ -1339,6 +2162,7 @@ def parse_invoice_pdf_pages(
         is_purchase = selected_type == "Purchase"
         for item in inventory:
             item.direction = "in" if is_purchase else "out"
+            item.accounting_ledger_candidates = _MAIN_LEDGER_CANDIDATES[selected_type]
 
         if explicit_type is None and not direction_known:
             errors.append(
@@ -1356,7 +2180,14 @@ def parse_invoice_pdf_pages(
             if inventory
             else sum((_pdf_amount(row["taxable"]) for row in group_services), Decimal("0"))
         )
-        discount, taxes, printed_rounding, grand_total, grand_quantity = _pdf_summary(group_pages)
+        expected_quantity = sum((item.quantity for item in inventory), Decimal("0")) if inventory else None
+        discount, taxes, printed_rounding, grand_total, grand_quantity, inferred_grand_total = _pdf_summary(
+            group_pages, expected_quantity,
+        )
+        if inferred_grand_total:
+            out.warnings.append(
+                f"Invoice '{header['number']}' grand total could not be matched by its label and was inferred from another row with the same extracted quantity; verify it against the original."
+            )
         if group_services:
             taxes = {
                 tax: sum((_pdf_amount(row.get(tax, "0")) for row in group_services), Decimal("0"))
@@ -1393,13 +2224,18 @@ def parse_invoice_pdf_pages(
             supplier_reference=header["number"] if is_purchase else None,
             gstin=party_gstin,
             place_of_supply=header["place_of_supply"],
+            seller_name=header["seller_name"],
+            seller_gstin=header["seller_gstin"],
+            buyer_name=header["buyer_name"],
+            buyer_gstin=header["buyer_gstin"],
             invoice_total=grand_total,
             inventory=inventory,
             errors=errors,
         )
         if gross:
             draft.lines.append(Line(_MAIN_LEDGER_CANDIDATES[selected_type][0], gross, is_purchase,
-                                    ledger_candidates=_MAIN_LEDGER_CANDIDATES[selected_type]))
+                                    ledger_candidates=_MAIN_LEDGER_CANDIDATES[selected_type],
+                                    is_inventory_accounting=bool(inventory)))
         if discount:
             discount_candidates = (
                 ("Discount Received", "Purchase Discount", "Discount")
@@ -1419,9 +2255,6 @@ def parse_invoice_pdf_pages(
         validate(draft)
         out.vouchers.append(draft)
 
-    out.warnings.append("Text-based PDF invoices are grouped across pages by invoice number, date, supplier, and customer. Each numbered item row is kept separate.")
-    out.warnings.append("Invoice-level discount, GST, and round-off are shown as separate accounting lines; review Tally ledger mappings and totals before posting.")
-    out.warnings.append("Scanned/image-only PDFs are not supported; OCR is not performed.")
     return out
 
 
@@ -1477,6 +2310,27 @@ def _pdf_service_rows(tables: list[list[list[str | None]]]) -> list[dict[str, st
     return out
 
 
+def pdf_requires_ocr(data: bytes) -> bool:
+    """Return whether any invoice PDF page lacks enough embedded text to parse as a text PDF."""
+    try:
+        import pdfplumber
+    except ImportError as exc:
+        raise DocumentError(503, "PDF invoice import needs the 'pdfplumber' package on the server.") from exc
+    try:
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            if len(pdf.pages) > MAX_PDF_PAGES:
+                raise DocumentError(422, f"The PDF has more than {MAX_PDF_PAGES} pages; split it into smaller files.")
+            return any(
+                len(re.sub(r"\s+", "", page.extract_text() or "")) < 20
+                for page in pdf.pages
+            )
+    except DocumentError:
+        raise
+    except Exception as exc:
+        logger.exception("Could not classify invoice PDF text")
+        raise DocumentError(422, "The PDF could not be read. Upload a valid, unencrypted PDF and try again.") from exc
+
+
 def parse_invoice_pdf(
     data: bytes,
     name_hint: str,
@@ -1527,6 +2381,11 @@ def parse_invoice_pdf_template(
     except Exception as exc:
         logger.exception("Could not read a custom-mapped invoice PDF")
         raise DocumentError(422, "The PDF could not be read. Check that it is not damaged or password-protected.") from exc
+    return parse_invoice_pdf_template_text(text, mapping, name_hint)
+
+
+def parse_invoice_pdf_template_text(text: str, mapping: dict[str, str], name_hint: str) -> Parsed:
+    """Parse selectable or OCR-recognized invoice text using user-supplied literal field labels."""
     if len(text) > MAX_PDF_TEXT_CHARS:
         raise DocumentError(422, "The PDF contains too much text to import.")
     lines = [line.strip() for line in text.splitlines() if line.strip()]

@@ -37,7 +37,6 @@ const validationSchema = z.object({
 });
 
 type Validation = z.infer<typeof validationSchema>;
-const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/+$/, "");
 
 export function GSTDemoXMLView() {
   const { active, isPending, isError } = useActiveCompany();
@@ -90,7 +89,7 @@ export function GSTDemoXMLView() {
     setBusy(true);
     setError(null);
     try {
-      const response = await fetch(`${API_URL}/api/v1/companies/${active.id}/gst/xml/export`, {
+      const response = await fetch(`/api/v1/companies/${active.id}/gst/xml/export`, {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json", Accept: "application/xml" },

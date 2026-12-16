@@ -1089,35 +1089,42 @@ def _extract_sbi(pdf_path, progress_callback=None, pdf_password=None):
 
 
 def _extract_canara(pdf_path, progress_callback=None, pdf_password=None):
-    """Positional parser for Canara Bank statements.
+    """Parse Canara statement tables using header positions when available.
 
-    Canara's text PDF is 708pt wide (non-standard) with 8 columns:
-      Txn Date (+Time) | Value Date | Cheque No | Description |
-      Branch Code | Debit | Credit | Balance
-
-    Generic line-based parsing fails because (a) each transaction is padded
-    with a timestamp and value date that confuse amount detection, (b)
-    narrations spill across 2-5 continuation lines, and (c) overdraft/SOD
-    accounts have NEGATIVE balances which the generic parser mishandles.
-
-    Column x-centers (observed):
-      Debit:   ~ 516  (range 490-545)
-      Credit:  ~ 591  (range 565-620)
-      Balance: ~ 666  (range 625-710)
-      Opening/Closing Balance label amounts: x-center ~ 397
-
-    Returns (transactions, opening_balance).
+    Canara PDFs use multiple layouts; narrations may wrap across lines and
+    overdraft/SOD balances may be negative. Older layouts retain fixed-position
+    fallbacks for debit, credit, and balance columns.
     """
     import pdfplumber
 
     AMOUNT_RE = re.compile(r"^-?[\d,]+\.\d{2}$")
     DATE_RE = re.compile(r"^\d{2}-\d{2}-\d{4}$")
 
-    # Column x-center ranges
+    # Fallback positions for older Canara statements without readable headers.
     DEBIT_MIN, DEBIT_MAX = 490, 545
     CREDIT_MIN, CREDIT_MAX = 565, 620
     BALANCE_MIN, BALANCE_MAX = 625, 710
     NARRATION_MIN_X, NARRATION_MAX_X = 250, 460
+    HEADER_ALIASES = {
+        "date": "date",
+        "debit": "debit",
+        "debits": "debit",
+        "debitdr": "debit",
+        "withdrawal": "debit",
+        "withdrawals": "debit",
+        "withdrawaldr": "debit",
+        "credit": "credit",
+        "credits": "credit",
+        "creditcr": "credit",
+        "deposit": "credit",
+        "deposits": "credit",
+        "depositcr": "credit",
+        "balance": "balance",
+        "balanceinr": "balance",
+        "particulars": "narration",
+        "description": "narration",
+        "narration": "narration",
+    }
 
     if progress_callback:
         progress_callback("Reading Canara Bank statement (positional)...")
@@ -1141,6 +1148,47 @@ def _extract_canara(pdf_path, progress_callback=None, pdf_password=None):
             if not words:
                 continue
 
+            amount_columns = None
+            date_x_min, date_x_max = 15, 65
+            narration_min_x, narration_max_x = NARRATION_MIN_X, NARRATION_MAX_X
+            header_rows = []
+            for word in words:
+                label = HEADER_ALIASES.get(
+                    re.sub(r"[^a-z]+", "", word["text"].lower())
+                )
+                if not label:
+                    continue
+                for row in header_rows:
+                    if abs(row["top"] - word["top"]) <= 4:
+                        if label not in row["words"] or (
+                            label == "date"
+                            and word["x0"] < row["words"][label]["x0"]
+                        ):
+                            row["words"][label] = word
+                        break
+                else:
+                    header_rows.append({
+                        "top": word["top"],
+                        "words": {label: word},
+                    })
+
+            for row in header_rows:
+                labels = row["words"]
+                if not {"date", "debit", "credit", "balance"}.issubset(labels):
+                    continue
+                amount_columns = {
+                    name: (labels[name]["x0"] + labels[name]["x1"]) / 2
+                    for name in ("debit", "credit", "balance")
+                }
+                date_x_min = max(0, labels["date"]["x0"] - 25)
+                date_x_max = labels["date"]["x1"] + 25
+                if "narration" in labels:
+                    narration_min_x = max(0, labels["narration"]["x0"] - 65)
+                    narration_max_x = min(
+                        labels[name]["x0"] for name in ("debit", "credit", "balance")
+                    ) - 5
+                break
+
             # --- (A) Opening balance — only on page 1 -------------------
             if not ob_found and page_num == 0:
                 for w in words:
@@ -1161,7 +1209,7 @@ def _extract_canara(pdf_path, progress_callback=None, pdf_password=None):
             date_rows = []  # (y, date_str)
             for w in words:
                 if (DATE_RE.match(w["text"]) and
-                    15 <= w["x0"] <= 65 and w["x1"] <= 75):
+                    date_x_min <= w["x0"] <= date_x_max):
                     date_rows.append((w["top"], w["text"]))
             if not date_rows:
                 continue
@@ -1196,7 +1244,7 @@ def _extract_canara(pdf_path, progress_callback=None, pdf_password=None):
                     x_center = (w["x0"] + w["x1"]) / 2
 
                     # Skip the Txn Date token and its Time token
-                    if DATE_RE.match(text) and w["x1"] <= 75:
+                    if DATE_RE.match(text) and date_x_min <= w["x0"] <= date_x_max:
                         continue
                     # Skip the time token right after date (HH:MM:SS)
                     if re.match(r"^\d{2}:\d{2}(:\d{2})?$", text):
@@ -1204,12 +1252,33 @@ def _extract_canara(pdf_path, progress_callback=None, pdf_password=None):
 
                     if AMOUNT_RE.match(text):
                         val = parse_amount(text)
-                        if DEBIT_MIN <= x_center <= DEBIT_MAX:
+                        if amount_columns:
+                            nearest = min(
+                                amount_columns,
+                                key=lambda name: abs(x_center - amount_columns[name]),
+                            )
+                            min_gap = min(
+                                abs(amount_columns[left] - amount_columns[right])
+                                for left, right in (
+                                    ("debit", "credit"),
+                                    ("debit", "balance"),
+                                    ("credit", "balance"),
+                                )
+                            )
+                            if abs(x_center - amount_columns[nearest]) > min_gap / 2 + 2:
+                                continue
+                            if nearest == "debit":
+                                withdrawal = abs(val)
+                            elif nearest == "credit":
+                                deposit = abs(val)
+                            else:
+                                closing = val   # may be negative (SOD account)
+                        elif DEBIT_MIN <= x_center <= DEBIT_MAX:
                             withdrawal = abs(val)
                         elif CREDIT_MIN <= x_center <= CREDIT_MAX:
                             deposit = abs(val)
                         elif BALANCE_MIN <= x_center <= BALANCE_MAX:
-                            closing = val   # may be negative (SOD account)
+                            closing = val
                         continue
 
                     # Cheque number — 12-digit numeric block in cheque column
@@ -1220,7 +1289,7 @@ def _extract_canara(pdf_path, progress_callback=None, pdf_password=None):
                         continue
 
                     # Narration: text tokens within description column
-                    if NARRATION_MIN_X <= w["x0"] <= NARRATION_MAX_X:
+                    if narration_min_x <= w["x0"] <= narration_max_x:
                         narration_parts.append(text)
 
                 # Skip rows with no debit, no credit and no balance
@@ -4141,9 +4210,8 @@ def extract_transactions(file_path, bank_config, progress_callback=None, pdf_pas
                 ocr_summary = ocr_result[2] if len(ocr_result) > 2 else {}
 
     elif bank_key == "CANARA" and file_info["is_pdf"]:
-        # Canara has a non-standard 708pt-wide layout with Debit/Credit/Balance
-        # at fixed x-positions (516/591/666). Its SOD accounts have negative
-        # balances. Use positional parser; fall back to generic on failure.
+        # Use the statement's own date and amount headers when available,
+        # retaining fixed positions for older layouts. SOD balances may be negative.
         try:
             all_transactions, opening_balance = _extract_canara(
                 file_path, progress_callback, pdf_password)

@@ -30,13 +30,35 @@ public sealed class TallyHttpClient
     private readonly ConcurrentDictionary<TallyEndpoint, SemaphoreSlim> _endpointGates = new();
 
     private readonly bool _utf16Requests;
+    private readonly TimeSpan _freezeCooldown;
+    private readonly TimeProvider _time;
+    private readonly ConcurrentDictionary<TallyEndpoint, DateTimeOffset> _frozenUntil = new();
 
     /// <param name="utf16Requests">Send requests as UTF-16 (with a matching XML declaration) for Tally builds that need it. Default UTF-8.</param>
-    public TallyHttpClient(TrustPolicy policy, TimeSpan requestTimeout, int maxResponseBytes = 8 * 1024 * 1024, TimeSpan? connectTimeout = null, bool utf16Requests = false)
+    public TallyHttpClient(TrustPolicy policy, TimeSpan requestTimeout, int maxResponseBytes = 8 * 1024 * 1024, TimeSpan? connectTimeout = null, bool utf16Requests = false, TimeSpan? freezeCooldown = null, TimeProvider? timeProvider = null)
     {
         _utf16Requests = utf16Requests; _policy = policy; _requestTimeout = requestTimeout; _maxBytes = maxResponseBytes;
+        _freezeCooldown = freezeCooldown ?? TimeSpan.Zero;
+        _time = timeProvider ?? TimeProvider.System;
         _http = new HttpClient(new SocketsHttpHandler { ConnectTimeout = connectTimeout ?? TimeSpan.FromSeconds(10), UseProxy = false, AllowAutoRedirect = false })
         { Timeout = Timeout.InfiniteTimeSpan };
+    }
+
+    public bool IsCoolingDown(TallyEndpoint ep) =>
+        _freezeCooldown > TimeSpan.Zero
+        && _frozenUntil.TryGetValue(ep, out var until)
+        && until > _time.GetUtcNow();
+
+    public void EnsureNotCoolingDown(TallyEndpoint ep)
+    {
+        if (IsCoolingDown(ep))
+            throw new TallyTransportException(TransportFailure.Timeout, true, $"Tally at {ep} recently timed out and is cooling down before retrying reads.");
+    }
+
+    public void RecordTimeout(TallyEndpoint ep)
+    {
+        if (_freezeCooldown > TimeSpan.Zero)
+            _frozenUntil[ep] = _time.GetUtcNow() + _freezeCooldown;
     }
 
     private HttpContent BuildContent(string xml)
@@ -74,6 +96,7 @@ public sealed class TallyHttpClient
                 ms.Write(buf, 0, n);
                 if (ms.Length > _maxBytes) throw new TallyTransportException(TransportFailure.ResponseTooLarge, true, $"Response exceeded {_maxBytes} bytes.");
             }
+            _frozenUntil.TryRemove(ep, out _);
             return TallyText.Decode(ms.ToArray());
             }
             finally
@@ -83,6 +106,8 @@ public sealed class TallyHttpClient
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
+            if (_freezeCooldown > TimeSpan.Zero)
+                _frozenUntil[ep] = _time.GetUtcNow() + _freezeCooldown;
             throw new TallyTransportException(TransportFailure.Timeout, true, "Tally request timed out.");
         }
 #if NET8_0_OR_GREATER

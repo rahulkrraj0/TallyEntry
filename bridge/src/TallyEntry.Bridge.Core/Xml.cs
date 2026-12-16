@@ -45,6 +45,8 @@ public static class Validators
             if (decimal.Round(l.Amount, 2) != l.Amount) throw new ValidationException("VALIDATION_PRECISION", "Amounts support at most 2 decimals.");
         }
         if (v.Lines.Count(l => l.IsParty) > 1) throw new ValidationException("VALIDATION_PARTY", "A voucher can have only one party ledger line.");
+        if (v.Lines.Any(l => l.IsInventoryAccounting && l.IsParty))
+            throw new ValidationException("VALIDATION_INVENTORY_ACCOUNTING", "An inventory accounting ledger cannot be the party ledger.");
         foreach (var l in v.Lines.Where(l => l.BillRef != null || l.BillAllocations?.Count > 0))
         {
             if (!l.IsParty) throw new ValidationException("VALIDATION_BILLREF", "A bill reference is only allowed on the party ledger line.");
@@ -65,6 +67,7 @@ public static class Validators
             if (!string.IsNullOrWhiteSpace(line.Godown)) Text(line.Godown, "Godown");
             if (!string.IsNullOrWhiteSpace(line.BatchName)) Text(line.BatchName, "Batch name");
             if (!string.IsNullOrWhiteSpace(line.Unit)) Text(line.Unit, "Unit");
+            if (!string.IsNullOrWhiteSpace(line.AccountingLedger)) Text(line.AccountingLedger, "Inventory accounting ledger");
             if (line.Quantity <= 0 || line.Rate < 0 || line.Amount <= 0)
                 throw new ValidationException("VALIDATION_INVENTORY", "Inventory quantity and amount must be positive and rate cannot be negative.");
             if (decimal.Round(line.Quantity, 4) != line.Quantity || decimal.Round(line.Rate, 4) != line.Rate)
@@ -91,8 +94,10 @@ public static class Validators
             (string.IsNullOrWhiteSpace(s.Parent) || string.Equals(s.Parent.Trim(), "Primary", StringComparison.OrdinalIgnoreCase));
         var rootStockCategory = create && s.Kind == "stock_category" &&
             (string.IsNullOrWhiteSpace(s.Parent) || string.Equals(s.Parent.Trim(), "Primary", StringComparison.OrdinalIgnoreCase));
+        var rootStockItem = create && s.Kind == "stock_item" &&
+            (string.IsNullOrWhiteSpace(s.Parent) || string.Equals(s.Parent.Trim(), "Primary", StringComparison.OrdinalIgnoreCase));
         if (s.Name != null) Text(s.Name, "Master name");
-        if (s.Parent != null && !rootGroup && !rootStockGroup && !rootStockCategory)
+        if (s.Parent != null && !rootGroup && !rootStockGroup && !rootStockCategory && !rootStockItem)
             Text(s.Parent, "Parent");
         if (s.Unit != null) Text(s.Unit, "Unit");
         if (!string.IsNullOrWhiteSpace(s.Category)) Text(s.Category, "Category");
@@ -119,7 +124,7 @@ public static class Validators
             else if (s.DecimalPlaces is < 0)
                 throw new ValidationException("VALIDATION_PRECISION", "Decimal places cannot be negative.");
         }
-        if (create && s.Kind is not ("unit" or "cost_category" or "stock_group" or "stock_category") && !rootGroup && string.IsNullOrWhiteSpace(s.Parent))
+        if (create && s.Kind is not ("unit" or "cost_category" or "stock_group" or "stock_category" or "stock_item") && !rootGroup && string.IsNullOrWhiteSpace(s.Parent))
             throw new ValidationException("VALIDATION_REQUIRED", "Parent is required for this master.");
         if (create && s.Kind == "stock_item" && string.IsNullOrWhiteSpace(s.Unit))
             throw new ValidationException("VALIDATION_REQUIRED", "Unit is required for a stock item.");
@@ -131,7 +136,7 @@ public static class Validators
     }
     public static void MasterDelete(MasterMutationSpec s)
     {
-        if (s.Kind is not ("group" or "stock_group" or "stock_item" or "unit" or "godown" or "cost_centre"))
+        if (s.Kind is not ("group" or "stock_group" or "stock_category" or "stock_item" or "unit" or "godown" or "cost_centre" or "cost_category"))
             throw new ValidationException("MASTER_KIND_NOT_SUPPORTED", $"Master kind '{s.Kind}' cannot be deleted.");
         Text(s.TargetName, "Target master name");
     }
@@ -238,12 +243,16 @@ public static class TallyXmlBuilder
             throw new ValidationException("MASTER_KIND_NOT_SUPPORTED", $"Master kind '{s.Kind}' cannot be changed.");
         var target = action == "Create" ? s.Name! : s.TargetName!;
         var message = new XElement(element, new XAttribute("NAME", target), new XAttribute("ACTION", action));
-        if (action == "Delete") return message;
+        if (action == "Delete")
+        {
+            message.Add(new XElement("NAME", target));
+            return message;
+        }
         if (action == "Create" || s.Name != null) message.Add(new XElement("NAME", s.Name ?? target));
         var primaryGroup = s.Kind == "group" && string.Equals(s.Parent?.Trim(), "Primary", StringComparison.OrdinalIgnoreCase);
         if (primaryGroup || (s.Kind == "group" && action == "Create" && string.IsNullOrWhiteSpace(s.Parent)))
             message.Add(new XElement("PARENT"));
-        else if (s.Parent != null && !(s.Kind == "stock_group" && action == "Create" && string.IsNullOrWhiteSpace(s.Parent)))
+        else if (s.Parent != null && !(s.Kind is "stock_group" or "stock_item" && action == "Create" && (string.IsNullOrWhiteSpace(s.Parent) || string.Equals(s.Parent.Trim(), "Primary", StringComparison.OrdinalIgnoreCase))))
             message.Add(new XElement("PARENT", s.Parent));
         if (!string.IsNullOrWhiteSpace(s.Category)) message.Add(new XElement("CATEGORY", s.Category));
         if (s.Kind == "stock_item")
@@ -329,7 +338,8 @@ public static class TallyXmlBuilder
             new XElement("ISSIMPLEUNIT", isSimple ? "Yes" : "No"));
         if (isSimple)
         {
-            unit.Add(new XElement("ORIGINALNAME", string.IsNullOrWhiteSpace(s.OriginalName) ? s.Name : s.OriginalName));
+            if (!string.IsNullOrWhiteSpace(s.OriginalName))
+                unit.Add(new XElement("ORIGINALNAME", s.OriginalName.Trim()));
             unit.Add(new XElement("DECIMALPLACES", (s.DecimalPlaces ?? 0).ToString(CultureInfo.InvariantCulture)));
         }
         else
@@ -372,7 +382,8 @@ public static class TallyXmlBuilder
 
     public static string CreateVoucher(string company, VoucherSpec s, string? remoteId = null)
     {
-        var voucherView = s.Inventory is { Count: > 0 } ? "Invoice Voucher View" : "Accounting Voucher View";
+        var hasInventory = s.Inventory is { Count: > 0 };
+        var voucherView = hasInventory ? "Invoice Voucher View" : "Accounting Voucher View";
         var v = new XElement("VOUCHER", new XAttribute("VCHTYPE", s.VoucherType), new XAttribute("ACTION", "Create"),
             new XAttribute("OBJVIEW", voucherView),
             new XElement("DATE", s.Date.ToString("yyyyMMdd", CultureInfo.InvariantCulture)),
@@ -385,12 +396,28 @@ public static class TallyXmlBuilder
         var party = s.Lines.FirstOrDefault(l => l.IsParty);
         if (party != null) v.Add(new XElement("PARTYLEDGERNAME", party.Ledger));
         v.Add(new XElement("PERSISTEDVIEW", voucherView));
+        if (hasInventory) v.Add(new XElement("ISINVOICE", "Yes"));
         v.Add(new XElement("NARRATION", s.Narration ?? ""));
-        foreach (var l in s.Lines)
+        var inventory = s.Inventory ?? [];
+        var ledgerElement = hasInventory ? "LEDGERENTRIES.LIST" : "ALLLEDGERENTRIES.LIST";
+        var inventoryAccountingTotals = inventory
+            .Where(line => !string.IsNullOrWhiteSpace(line.AccountingLedger))
+            .GroupBy(line => (Ledger: line.AccountingLedger!.Trim().ToUpperInvariant(), Debit: line.IsInward))
+            .ToDictionary(group => group.Key, group => group.Sum(line => line.Amount));
+        var sourceAccountingTotals = s.Lines
+            .Where(line => line.IsInventoryAccounting)
+            .GroupBy(line => (Ledger: line.Ledger.Trim().ToUpperInvariant(), Debit: line.IsDebit))
+            .ToDictionary(group => group.Key, group => group.Sum(line => line.Amount));
+        if (inventoryAccountingTotals.Count != sourceAccountingTotals.Count ||
+            inventoryAccountingTotals.Any(pair => !sourceAccountingTotals.TryGetValue(pair.Key, out var amount) || amount != pair.Value))
+            throw new ValidationException("VALIDATION_INVENTORY_ACCOUNTING",
+                "Inventory accounting allocations must match the marked ledger lines in amount and debit/credit direction.");
+        // In Tally's Invoice Voucher View, the party ledger must lead LEDGERENTRIES.LIST or Tally replaces the first ledger with the party total and drops PARTYLEDGERNAME.
+        foreach (var l in s.Lines.Where(line => !line.IsInventoryAccounting).OrderByDescending(line => line.IsParty))
         {
             // Tally convention: debit amounts negative, credit positive. Decimal formatting is culture-invariant.
             var amount = (l.IsDebit ? -l.Amount : l.Amount).ToString("0.00", CultureInfo.InvariantCulture);
-            var e = new XElement("ALLLEDGERENTRIES.LIST",
+            var e = new XElement(ledgerElement,
                 new XElement("LEDGERNAME", l.Ledger),
                 new XElement("ISDEEMEDPOSITIVE", l.IsDebit ? "Yes" : "No"),
                 new XElement("ISPARTYLEDGER", l.IsParty ? "Yes" : "No"),
@@ -410,7 +437,7 @@ public static class TallyXmlBuilder
                 e.Add(new XElement("BILLALLOCATIONS.LIST", new XElement("NAME", l.BillRef), new XElement("BILLTYPE", "New Ref"), new XElement("AMOUNT", amount)));
             v.Add(e);
         }
-        foreach (var line in s.Inventory ?? [])
+        foreach (var line in inventory)
         {
             var amount = (line.IsInward ? -line.Amount : line.Amount).ToString("0.00", CultureInfo.InvariantCulture);
             var quantity = line.Quantity.ToString("0.####", CultureInfo.InvariantCulture) + (string.IsNullOrWhiteSpace(line.Unit) ? "" : $" {line.Unit}");
@@ -421,16 +448,19 @@ public static class TallyXmlBuilder
                 new XElement("ACTUALQTY", quantity),
                 new XElement("RATE", line.Rate.ToString("0.####", CultureInfo.InvariantCulture) + (string.IsNullOrWhiteSpace(line.Unit) ? "" : $"/{line.Unit}")),
                 new XElement("AMOUNT", amount));
-            if (!string.IsNullOrWhiteSpace(line.Godown) || !string.IsNullOrWhiteSpace(line.BatchName))
-            {
-                var batch = new XElement("BATCHALLOCATIONS.LIST");
-                if (!string.IsNullOrWhiteSpace(line.Godown)) batch.Add(new XElement("GODOWNNAME", line.Godown));
-                if (!string.IsNullOrWhiteSpace(line.BatchName)) batch.Add(new XElement("BATCHNAME", line.BatchName));
-                batch.Add(new XElement("AMOUNT", amount));
-                batch.Add(new XElement("ACTUALQTY", quantity));
-                batch.Add(new XElement("BILLEDQTY", quantity));
-                entry.Add(batch);
-            }
+            var godown = string.IsNullOrWhiteSpace(line.Godown) ? "Main Location" : line.Godown;
+            var batchName = string.IsNullOrWhiteSpace(line.BatchName) ? "Primary Batch" : line.BatchName;
+            entry.Add(new XElement("BATCHALLOCATIONS.LIST",
+                new XElement("GODOWNNAME", godown),
+                new XElement("BATCHNAME", batchName),
+                new XElement("AMOUNT", amount),
+                new XElement("ACTUALQTY", quantity),
+                new XElement("BILLEDQTY", quantity)));
+            if (!string.IsNullOrWhiteSpace(line.AccountingLedger))
+                entry.Add(new XElement("ACCOUNTINGALLOCATIONS.LIST",
+                    new XElement("LEDGERNAME", line.AccountingLedger),
+                    new XElement("ISDEEMEDPOSITIVE", line.IsInward ? "Yes" : "No"),
+                    new XElement("AMOUNT", amount)));
             v.Add(entry);
         }
         return BuildVoucherImport(company, v);
@@ -543,9 +573,20 @@ public static class TallyXmlBuilder
         return Build("Export", "Collection", "TEVoucherDetails", company, vars, null, new XElement("TDL", msg));
     }
 
-    public static string CancelVoucher(string company, string voucherType, string guid) =>
-        BuildVoucherImport(company,
-            new XElement("VOUCHER", new XAttribute("VCHTYPE", voucherType), new XAttribute("ACTION", "Cancel"), new XElement("GUID", guid)));
+    public static string CancelVoucher(string company, string voucherType, string guid, string? dateYmd = null)
+    {
+        var voucher = new XElement("VOUCHER", new XAttribute("VCHTYPE", voucherType), new XAttribute("ACTION", "Cancel"));
+        if (!string.IsNullOrWhiteSpace(dateYmd))
+        {
+            var normalizedDate = dateYmd.Trim().Replace("-", "");
+            voucher.SetAttributeValue("DATE", normalizedDate);
+            voucher.SetAttributeValue("TAGNAME", "GUID");
+            voucher.SetAttributeValue("TAGVALUE", guid);
+            voucher.Add(new XElement("DATE", normalizedDate));
+        }
+        voucher.Add(new XElement("GUID", guid));
+        return BuildVoucherImport(company, voucher);
+    }
 }
 
 public static class TallyResponseParser
@@ -585,7 +626,7 @@ public static class TallyResponseParser
 
     public static string? ParseProduct(XDocument d) => d.Descendants("PRODUCT").FirstOrDefault()?.Value.Trim();
 
-    private static readonly string[] CountNames = ["CREATED", "ALTERED", "DELETED", "CANCELLED", "ERRORS", "IGNORED", "LASTVCHID"];
+    private static readonly string[] CountNames = ["CREATED", "ALTERED", "DELETED", "CANCELLED", "ERRORS", "IGNORED", "EXCEPTIONS", "LASTVCHID"];
 
     /// <summary>
     /// Import counts may arrive as ENVELOPE/.../IMPORTRESULT or directly under a RESPONSE root (a shape Tally builds commonly use).
@@ -613,6 +654,8 @@ public static class TallyResponseParser
         }
         int I(string n) => int.TryParse(ir.Element(n)?.Value.Trim(), out var v) ? v : 0;
         if (I("IGNORED") > 0) lineErrors.Add($"Tally ignored {I("IGNORED")} item(s).");
+        if (I("EXCEPTIONS") > 0)
+            lineErrors.Add($"Tally reported {I("EXCEPTIONS")} import exception(s). Check Tally's Import > Exceptions or tally.imp for details.");
         var last = ir.Element("LASTVCHID")?.Value.Trim();
         return new ImportResult(I("CREATED"), I("ALTERED"), I("DELETED"), I("CANCELLED"), I("ERRORS"), string.IsNullOrEmpty(last) ? null : last, lineErrors);
     }

@@ -13,6 +13,8 @@ export const documentSchema = z.object({
   sha256: z.string(),
   note: z.string().nullable(),
   meta: z.record(z.string(), z.unknown()),
+  ocr_ready: z.boolean().default(false),
+  ocr_required: z.boolean().optional(),
   created_at: z.string(),
   created_by: z.string(),
 });
@@ -41,6 +43,10 @@ const importVoucherSchema = z.object({
   original_date: z.string().nullable().default(null),
   source_company_name: z.string().default(""),
   source_company_gstin: z.string().default(""),
+  seller_name: z.string().default(""),
+  seller_gstin: z.string().default(""),
+  buyer_name: z.string().default(""),
+  buyer_gstin: z.string().default(""),
   requires_party_ledger: z.boolean().default(false),
   invoice_total: decimalSchema.nullable().optional(),
   total: decimalSchema,
@@ -106,6 +112,12 @@ const exportRequestSchema = z.object({
 
 export type DocumentRecord = z.infer<typeof documentSchema>;
 export type ImportPreview = z.infer<typeof importPreviewSchema>;
+export type ImportVoucher = z.infer<typeof importVoucherSchema>;
+export type ImportVoucherEdit = Pick<
+  ImportVoucher,
+  | "index" | "voucher_type" | "date" | "reference" | "narration" | "party" | "supplier_reference"
+  | "gstin" | "place_of_supply" | "invoice_total" | "seller_name" | "buyer_name" | "lines" | "inventory"
+>;
 export type ExportRequest = z.infer<typeof exportRequestSchema>;
 
 const documentsKey = (companyId: string, kind: string, search: string, offset: number) =>
@@ -161,23 +173,56 @@ export function useImportPreview(
   companyId: string,
   documentId: string | null,
   checkTally: boolean,
-  options: { targetCompanyId?: string; sourceCompanyGstin?: string; salesPartyLedger?: string; voucherType?: string; templateId?: string } = {},
+  options: {
+    targetCompanyId?: string;
+    sourceCompanyGstin?: string;
+    salesPartyLedger?: string;
+    voucherType?: string;
+    templateId?: string;
+    vouchers?: ImportVoucherEdit[];
+    enabled?: boolean;
+  } = {},
 ) {
-  const params = new URLSearchParams({ check_tally: String(checkTally) });
-  if (options.targetCompanyId) params.set("target_company_id", options.targetCompanyId);
-  if (options.sourceCompanyGstin) params.set("source_company_gstin", options.sourceCompanyGstin);
-  if (options.salesPartyLedger) params.set("sales_party_ledger", options.salesPartyLedger);
-  if (options.voucherType) params.set("voucher_type", options.voucherType);
-  if (options.templateId) params.set("template_id", options.templateId);
   return useQuery({
     queryKey: ["companies", companyId, "documents", documentId, "preview", checkTally, options],
-    enabled: Boolean(documentId),
+    enabled: Boolean(documentId) && options.enabled !== false,
     queryFn: ({ signal }) =>
       apiRequest(
-        `/companies/${companyId}/documents/${documentId}/import/preview?${params}`,
+        `/companies/${companyId}/documents/${documentId}/import/preview`,
         importPreviewSchema,
-        { signal },
+        {
+          method: "POST",
+          body: {
+            check_tally: checkTally,
+            target_company_id: options.targetCompanyId,
+            source_company_gstin: options.sourceCompanyGstin,
+            sales_party_ledger: options.salesPartyLedger,
+            voucher_type: options.voucherType,
+            template_id: options.templateId,
+            vouchers: options.vouchers,
+          },
+          signal,
+        },
       ),
+  });
+}
+
+export function useSaveOcrPages(companyId: string, documentId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    retry: NO_MUTATION_RETRY,
+    mutationFn: (pages: string[]) =>
+      apiRequest(`/companies/${companyId}/documents/${documentId}/import/ocr`, documentSchema, {
+        method: "PUT",
+        body: { pages },
+      }),
+    onSuccess: (document) => {
+      void queryClient.invalidateQueries({
+        queryKey: ["companies", companyId, "documents", documentId, "preview"],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["companies", companyId, "documents"] });
+      return document;
+    },
   });
 }
 
@@ -191,6 +236,7 @@ export function usePostDocumentImport(companyId: string, documentId: string) {
       sales_party_ledger?: string;
       voucher_type?: string;
       template_id?: string;
+      vouchers?: ImportVoucherEdit[];
     }) =>
       apiRequest(`/companies/${companyId}/documents/${documentId}/import/post`, importPostResultSchema, {
         method: "POST",

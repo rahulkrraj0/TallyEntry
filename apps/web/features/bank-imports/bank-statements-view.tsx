@@ -121,7 +121,10 @@ function UploadCard({ companyId, onUploaded }: { companyId: string; onUploaded: 
             accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.csv,.xlsx"
             className="block text-sm"
             disabled={!canUpload}
-            onChange={(event) => setSelectedFile(event.target.files?.[0] ?? null)}
+            onChange={(event) => {
+              setSelectedFile(event.target.files?.[0] ?? null);
+              setBankKey("");
+            }}
           />
         </label>
         {!tabularFile && !matchingTemplate && banks.isSuccess ? (
@@ -153,6 +156,7 @@ function UploadCard({ companyId, onUploaded }: { companyId: string; onUploaded: 
               {
                 onSuccess: (imp) => {
                   setPassword("");
+                  setBankKey("");
                   setSelectedFile(null);
                   setTemplateId("");
                   if (fileRef.current) fileRef.current.value = "";

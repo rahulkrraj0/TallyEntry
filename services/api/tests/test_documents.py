@@ -2,10 +2,12 @@
 
 import io
 import json
+import sys
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -76,6 +78,60 @@ def test_upload_list_filter_download_delete(server, api, ws_url, org_id, private
     assert ctx.call("DELETE", f"/documents/{doc['id']}")[0].status_code == 204
     assert ctx.call("GET", f"/documents/{doc['id']}")[0].status_code == 404
     assert len(list(private_storage.iterdir())) == 1                                                  # the file is gone too
+
+
+def test_pdf_requires_ocr_when_any_page_has_no_embedded_text(monkeypatch):
+    from app.domains.documents.parsers import pdf_requires_ocr
+
+    class Page:
+        def __init__(self, text):
+            self.text = text
+
+        def extract_text(self):
+            return self.text
+
+    class Pdf:
+        def __init__(self, pages):
+            self.pages = pages
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    pages = [Page("Invoice number 1234567890 with embedded text")]
+    monkeypatch.setitem(sys.modules, "pdfplumber", SimpleNamespace(open=lambda _source: Pdf(pages)))
+    assert pdf_requires_ocr(b"%PDF") is False
+
+    pages.append(Page(""))
+    assert pdf_requires_ocr(b"%PDF") is True
+
+
+def test_text_pdf_upload_uses_text_parser_and_does_not_require_ocr(server, api, ws_url, org_id, monkeypatch):
+    from app.domains.documents import parsers
+
+    parsed_text_pdf = []
+    monkeypatch.setattr(parsers, "pdf_requires_ocr", lambda _data: False)
+
+    def parse_text_pdf(*_args):
+        parsed_text_pdf.append(True)
+        return parsers.Parsed(vouchers=[])
+
+    monkeypatch.setattr(parsers, "parse_invoice_pdf", parse_text_pdf)
+    ctx = ctx_for(server, api, ws_url, org_id)
+    document = upload(ctx, "text-invoice.pdf", PDF, kind="invoice").json()
+
+    assert document["ocr_required"] is False
+    db_exec("UPDATE documents SET import_state='{}' WHERE id=:id", id=uid(document["id"]))
+    listed, _ = ctx.call("GET", "/documents", params={"kind": "invoice"})
+    assert next(item for item in listed.json()["items"] if item["id"] == document["id"])["ocr_required"] is False
+
+    preview, _ = ctx.call("GET", f"/documents/{document['id']}/import/preview")
+    assert preview.status_code == 200 and parsed_text_pdf
+
+    ocr, _ = ctx.call("PUT", f"/documents/{document['id']}/import/ocr", json={"pages": ["Reviewed OCR text"]})
+    assert ocr.status_code == 422
 
 
 def test_trial_subscription_can_upload_documents(server, api, ws_url, org_id):
@@ -338,9 +394,16 @@ Less : Rounded Off (-) 0.50
 Grand Total 3.00 Pcs. Rs 2,83,499.50
 """
 
-    sales = parse_invoice_pdf_pages([page_one, page_two], "test", seller_gstin).vouchers[0]
+    sales_parsed = parse_invoice_pdf_pages([page_one, page_two], "test", seller_gstin)
+    sales = sales_parsed.vouchers[0]
     assert (sales.voucher_type, sales.date.isoformat(), sales.reference, sales.party, sales.gstin) == (
         "Sales", "2026-11-23", "2607", "TEZAS GARMENTS", buyer_gstin,
+    )
+    assert (sales.seller_name, sales.seller_gstin, sales.buyer_name, sales.buyer_gstin) == (
+        "SHREE SHARDA GARMENTS",
+        seller_gstin,
+        "TEZAS GARMENTS",
+        buyer_gstin,
     )
     assert len(sales.inventory) == 2
     assert [item.stock_item for item in sales.inventory] == ["SALWAR SUIT", "SALWAR SUIT"]
@@ -355,12 +418,15 @@ Grand Total 3.00 Pcs. Rs 2,83,499.50
         ("TEZAS GARMENTS", Decimal("283499.50"), True),
     ]
     assert sales.errors == []
+    assert sales_parsed.warnings == []
     assert sales.debit == sales.credit == Decimal("313500.00")
     assert sales.invoice_total == Decimal("283499.50")
 
-    purchase = parse_invoice_pdf_pages([page_one, page_two], "test", buyer_gstin).vouchers[0]
+    purchase_parsed = parse_invoice_pdf_pages([page_one, page_two], "test", buyer_gstin)
+    purchase = purchase_parsed.vouchers[0]
     assert purchase.voucher_type == "Purchase" and purchase.party == "SHREE SHARDA GARMENTS"
     assert purchase.supplier_reference == "2607" and purchase.inventory[0].direction == "in"
+    assert purchase_parsed.warnings == []
     assert purchase.errors == [] and purchase.debit == purchase.credit == Decimal("313500.00")
     assert purchase.invoice_total == Decimal("283499.50")
 
@@ -392,6 +458,12 @@ Total 274 PCS Rs 40,068.00
     )
     assert purchase.party == "M/S RADHEY KISHAN TRADERS"
     assert purchase.gstin == seller_gstin
+    assert (purchase.seller_name, purchase.seller_gstin, purchase.buyer_name, purchase.buyer_gstin) == (
+        "M/S RADHEY KISHAN TRADERS",
+        seller_gstin,
+        "Aarti Vastralay",
+        buyer_gstin,
+    )
     assert [(item.stock_item, item.quantity, item.unit, item.rate, item.amount) for item in purchase.inventory] == [
         ("BABY SUIT", Decimal("150"), "Pcs", Decimal("118.00"), Decimal("17700.00")),
         ("T.SHIRT ART NO.101/DAUNSHOLDER", Decimal("124"), "Pcs", Decimal("165.00"), Decimal("20460.00")),
@@ -403,7 +475,195 @@ Total 274 PCS Rs 40,068.00
         ("Input SGST", Decimal("954.00")),
         ("M/S RADHEY KISHAN TRADERS", Decimal("40068.00")),
     ]
+    assert purchase.lines[0].is_inventory_accounting is True
+    assert all(item.accounting_ledger_candidates == ("Purchase Account", "Purchases", "Purchase")
+               for item in purchase.inventory)
+    from app.domains.documents.service import _check_against_tally
+    _check_against_tally(
+        purchase,
+        {name.casefold(): name for name in ("Purchase Account", "Input CGST", "Input SGST", "M/S RADHEY KISHAN TRADERS")},
+        {"purchase": "Purchase"},
+        {item.stock_item.casefold(): item.stock_item for item in purchase.inventory},
+        {"pcs": "PCS"},
+    )
+    assert all(item.accounting_ledger == "Purchase Account" for item in purchase.inventory)
+    assert all(item.unit == "PCS" for item in purchase.inventory)
     assert purchase.errors == []
+
+    _check_against_tally(
+        purchase,
+        {name.casefold(): name for name in ("Purchase Account", "Input CGST", "Input SGST", "M/S RADHEY KISHAN TRADERS")},
+        {"purchase": "Purchase"},
+        {item.stock_item.casefold(): item.stock_item for item in purchase.inventory},
+        {"nos": "Nos"},
+    )
+    assert "Unit 'PCS' does not exist in Tally." in purchase.errors
+
+
+def test_apply_voucher_edits_preserves_seller_and_buyer_names():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+    from app.domains.documents.schemas import ImportVoucherEdit
+    from app.domains.documents.service import _apply_voucher_edits, _voucher_out
+
+    seller_gstin = "09CXJPK6859F1ZW"
+    buyer_gstin = "09IXCPS4067N1ZK"
+    page = f"""Tax Invoice
+Invoice No.                 Dated
+M/S RADHEY KISHAN TRADERS   637              23-Nov-26
+GSTIN/UIN: {seller_gstin}
+Buyer (Bill to)
+Aarti Vastralay
+GSTIN/UIN: {buyer_gstin}
+Sl No. Description of Goods HSN/SAC Quantity Rate per Disc. % Amount
+1 BABY SUIT 620429 150 PCS 118.00 PCS 17,700.00
+CGST 442.50
+SGST 442.50
+Total 150 PCS Rs 18,585.00
+"""
+    sales = parse_invoice_pdf_pages([page], "invoice.pdf", seller_gstin).vouchers[0]
+    assert sales.voucher_type == "Sales"
+
+    # Updating only buyer_name and party updates buyer_name while preserving seller_name.
+    res1 = _apply_voucher_edits(
+        [sales],
+        [
+            ImportVoucherEdit(
+                index=1,
+                voucher_type="Sales",
+                date=sales.date,
+                reference=sales.reference,
+                narration=sales.narration,
+                party="AARTI VASTRALAY LEDGER",
+                seller_name=sales.seller_name,
+                buyer_name="AARTI VASTRALAY LEDGER",
+                gstin="09IXCPS4067N1ZK",
+                place_of_supply=sales.place_of_supply,
+                invoice_total=sales.invoice_total,
+                lines=[],
+            )
+        ],
+    )
+    sales_after_buyer = res1[0] if res1 else sales
+    out = _voucher_out(sales_after_buyer, {})
+    assert out.party == "AARTI VASTRALAY LEDGER"
+    assert out.seller_name == "M/S RADHEY KISHAN TRADERS"
+    assert out.buyer_name == "AARTI VASTRALAY LEDGER"
+    assert any(line.is_party and line.ledger == "AARTI VASTRALAY LEDGER" for line in out.lines)
+
+    # Updating only seller_name keeps buyer_name intact.
+    res2 = _apply_voucher_edits(
+        [sales_after_buyer],
+        [
+            ImportVoucherEdit(
+                index=1,
+                voucher_type="Sales",
+                date=sales.date,
+                reference=sales.reference,
+                narration=sales.narration,
+                party="AARTI VASTRALAY LEDGER",
+                seller_name="RADHEY KISHAN TRADING CO",
+                gstin="09IXCPS4067N1ZK",
+                place_of_supply=sales.place_of_supply,
+                invoice_total=sales.invoice_total,
+                lines=[],
+            )
+        ],
+    )
+    out_after = _voucher_out(res2[0] if res2 else sales_after_buyer, {})
+    assert out_after.seller_name == "RADHEY KISHAN TRADING CO"
+    assert out_after.buyer_name == "AARTI VASTRALAY LEDGER"
+
+
+def test_pdf_invoice_header_recovers_number_and_date_from_separate_ocr_lines():
+    from app.domains.documents.parsers import _pdf_header
+
+    header = _pdf_header("""Tax Invoice
+M/S RADHEY KISHAN TRADERS
+Invoice No.
+Dated
+637
+23-Nov-26
+Delivery Note
+""")
+
+    assert header is not None
+    assert header["number"] == "637"
+    assert header["date"].isoformat() == "2026-11-23"
+
+
+def test_pdf_invoice_header_recovers_values_after_interleaved_table_labels():
+    from app.domains.documents.parsers import _pdf_header
+
+    header = _pdf_header("""Tax Invoice
+Invoice No.
+Dated
+Delivery Note
+Mode/Terms of Payment
+Reference No. & Date
+Other References
+637
+23-Nov-26
+""")
+
+    assert header is not None
+    assert header["number"] == "637"
+    assert header["date"].isoformat() == "2026-11-23"
+
+
+def test_pdf_invoice_header_recovers_values_when_ocr_drops_field_labels():
+    from app.domains.documents.parsers import _pdf_header
+
+    header = _pdf_header("""Tax Invoice
+Mehandi Katra Bardahiya Bazar 637 23-Nov-26
+Khalilabadsantkabit Nagar Delivery Note Mode/Terms of Payment
+GSTIN/UIN: 09CXJPK6859F1ZW
+Consignee (Ship to)
+""")
+
+    assert header is not None
+    assert header["number"] == "637"
+    assert header["date"].isoformat() == "2026-11-23"
+
+
+def test_tally_invoice_parser_handles_ocr_table_borders_and_missing_total_label():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+
+    seller_gstin = "09CXJPK6859F1ZW"
+    buyer_gstin = "09IXCPS4067N1ZK"
+    page = f"""Tax Invoice
+Mehandi Katra Bardahiya Bazar 637 23-Nov-26
+Khalilabadsantkabit Nagar Delivery Note Mode/Terms of Payment
+GSTIN/UIN: {seller_gstin}
+Consignee (Ship to)
+Aarti Vastralay
+GSTIN/UIN : {buyer_gstin}
+Buyer (Bill to)
+Aarti Vastralay
+GSTIN/UIN : {buyer_gstin}
+No.
+1| BABY SUIT                                      61119090 | 150 PCS      118.00 | PCS                17,700.00
+2|T.SHIRT ART NO.101/DAUNSHOLDER 610990    124 PCS    165.00 | PCS            20,460.00
+38,160.00
+CGST|                                                                954.00
+SGST                                                                954.00
+mw] = J274pcs|] | | [¥40,068.00
+Declaration                                                                                          for M/S RADHEY KISHAN TRADERS
+"""
+
+    parsed = parse_invoice_pdf_pages([page], "invoice.jpg", buyer_gstin)
+    voucher = parsed.vouchers[0]
+
+    assert (voucher.date.isoformat(), voucher.reference, voucher.party, voucher.invoice_total) == (
+        "2026-11-23", "637", "M/S RADHEY KISHAN TRADERS", Decimal("40068.00"),
+    )
+    assert [(item.stock_item, item.quantity, item.amount) for item in voucher.inventory] == [
+        ("BABY SUIT", Decimal("150"), Decimal("17700.00")),
+        ("T.SHIRT ART NO.101/DAUNSHOLDER", Decimal("124"), Decimal("20460.00")),
+    ]
+    assert voucher.errors == []
+    assert parsed.warnings == [
+        "Invoice '637' grand total could not be matched by its label and was inferred from another row with the same extracted quantity; verify it against the original."
+    ]
 
 
 def test_pdf_invoice_parser_supports_two_cement_invoices_with_three_decimal_amounts():
@@ -557,6 +817,79 @@ def test_pdf_invoice_parser_explains_scanned_pdf_limitation():
         parse_invoice_pdf_pages([""], "test")
 
 
+def test_scanned_invoice_ocr_pages_can_be_reviewed_then_previewed_page_by_page(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    document = upload(ctx, "scan.pdf", PDF).json()
+    assert document["ocr_ready"] is False
+    assert document["ocr_required"] is True
+    first_page = """GSTIN : 23AFIFS0964A1ZB
+TAX INVOICE
+SHREE SHARDA GARMENTS
+Invoice No. : 2607
+Dated : 23-11-2026
+Place of Supply : Uttar Pradesh (09)
+Billed to :
+TEZAS GARMENTS
+GSTIN / UIN : 09CGCPJ8826R1ZJ
+S.N. Description of Goods HSN/SAC Qty. Unit List Price Discount Price Amount
+"""
+    second_page = """1. SALWAR SUIT 620429 1.00 Pcs. 100.00 0.00 % 100.00 100.00
+Grand Total 1.00 Pcs. Rs 100.00
+"""
+
+    before_ocr, _ = ctx.call("GET", f"/documents/{document['id']}/import/preview")
+    assert before_ocr.status_code == 422
+
+    saved, _ = ctx.call("PUT", f"/documents/{document['id']}/import/ocr", json={"pages": [first_page, second_page]})
+    assert saved.status_code == 200, saved.text
+    assert "ocr_pages" not in saved.json()["meta"]
+    assert saved.json()["ocr_ready"] is True
+
+    preview, _ = ctx.call("GET", f"/documents/{document['id']}/import/preview", params={"voucher_type": "Purchase"})
+    assert preview.status_code == 200, preview.text
+    result = preview.json()
+    assert result["valid_count"] == 1
+    assert result["vouchers"][0]["reference"] == "2607"
+    assert result["vouchers"][0]["inventory"][0]["stock_item"] == "SALWAR SUIT"
+    assert result["warnings"] == []
+
+    voucher = result["vouchers"][0]
+    edit_fields = (
+        "index", "voucher_type", "date", "reference", "narration", "party", "supplier_reference",
+        "gstin", "place_of_supply", "invoice_total", "lines", "inventory",
+    )
+    voucher_edit = {field: voucher[field] for field in edit_fields}
+    voucher_edit["reference"] = "EDIT-2607"
+    voucher_edit["narration"] = "Corrected invoice details"
+    edited_preview, _ = ctx.call(
+        "POST",
+        f"/documents/{document['id']}/import/preview",
+        json={"voucher_type": "Purchase", "vouchers": [voucher_edit]},
+    )
+    assert edited_preview.status_code == 200, edited_preview.text
+    assert edited_preview.json()["vouchers"][0]["reference"] == "EDIT-2607"
+    assert edited_preview.json()["vouchers"][0]["narration"] == "Corrected invoice details"
+
+    voucher_edit["lines"][0]["amount"] = "101.00"
+    unbalanced_preview, _ = ctx.call(
+        "POST",
+        f"/documents/{document['id']}/import/preview",
+        json={"voucher_type": "Purchase", "vouchers": [voucher_edit]},
+    )
+    assert unbalanced_preview.status_code == 200
+    assert any("does not equal credit" in error for error in unbalanced_preview.json()["vouchers"][0]["errors"])
+
+    invalid, _ = ctx.call("PUT", f"/documents/{document['id']}/import/ocr", json={"pages": ["  "]})
+    assert invalid.status_code == 422
+
+    image = upload(ctx, "scan.png", PNG).json()
+    assert image["ocr_required"] is True
+    image_saved, _ = ctx.call("PUT", f"/documents/{image['id']}/import/ocr", json={"pages": [first_page, second_page]})
+    assert image_saved.status_code == 200
+    image_preview, _ = ctx.call("GET", f"/documents/{image['id']}/import/preview", params={"voucher_type": "Purchase"})
+    assert image_preview.status_code == 200 and image_preview.json()["valid_count"] == 1
+
+
 # ------------------------------------------------------------------ Excel / CSV import
 
 def make_xlsx(rows) -> bytes:
@@ -587,6 +920,105 @@ def test_xlsx_preview_groups_rows_into_vouchers_and_validates(server, api, ws_ur
     assert p["vouchers"][0]["total"] == "100.10" and p["vouchers"][0]["narration"] == "Office rent" and p["vouchers"][0]["date"] == "2026-11-05"
     assert p["vouchers"][1]["total"] == "1000.50" and p["vouchers"][1]["date"] == "2026-11-06"                       # day-first text dates, thousands separators
     assert any("does not equal" in e for e in p["vouchers"][2]["errors"]) and any("Date" in e for e in p["vouchers"][3]["errors"])
+
+
+def test_gst_excel_upload_previews_as_purchase_vouchers(server, api, ws_url, org_id):
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "B2B"
+    sheet.append(["Supplier Name", "Supplier GSTIN", "Invoice No", "Invoice Date", "Invoice Value",
+                  "Taxable Value", "IGST", "CGST", "SGST"])
+    sheet.append(["Alpha Supplies", "27ABCDE1234F1Z5", "INV-1", date(2026, 11, 1), 1180, 1000, 180, 0, 0])
+    content = io.BytesIO()
+    workbook.save(content)
+
+    ctx = ctx_for(server, api, ws_url, org_id)
+    document = upload(ctx, "gstr-2b.xlsx", content.getvalue(), kind="invoice").json()
+    assert document["kind"] == "invoice"
+    assert ctx.call("GET", "/documents", params={"kind": "invoice"})[0].json()["total"] == 1
+    preview = ctx.call("GET", f"/documents/{document['id']}/import/preview")[0].json()
+    assert preview["valid_count"] == 1
+    assert preview["vouchers"][0]["voucher_type"] == "Purchase"
+    assert preview["vouchers"][0]["reference"] == "INV-1"
+    assert preview["vouchers"][0]["total"] == "1180.00"
+
+    generic_document = upload(ctx, "gstr-2b-generic.xlsx", content.getvalue()).json()
+    generic_preview, _ = ctx.call("GET", f"/documents/{generic_document['id']}/import/preview")
+    assert generic_preview.status_code == 422
+
+
+def test_gst_sales_csv_upload_previews_as_sales_vouchers(server, api, ws_url, org_id):
+    import csv
+
+    ctx = ctx_for(server, api, ws_url, org_id)
+    header = [
+        "Invoice No", "Invoice Date", "Invoice Value", "Amount - Integrated Tax",
+        "Amount - Central Tax", "Amount - State/UT Tax", "Amount - Cess", "Place of Supply",
+        "GSTIN of Recipient", "Outlet Name", "Taxable",
+    ]
+    row = [
+        "SALE-1", "07-11-2026", "1180.00", "180", "0", "0", "0", "Maharashtra",
+        "27ABCDE1234F1Z5", "Alpha Retail", "1000",
+    ]
+    content = io.StringIO(newline="")
+    writer = csv.writer(content)
+    writer.writerow(header)
+    writer.writerow(row)
+
+    response = upload(ctx, "SAP_R1.csv", content.getvalue().encode("utf-8"), kind="invoice")
+    assert response.status_code == 201, response.text
+    document = response.json()
+    assert document["kind"] == "invoice"
+    preview_response, _ = ctx.call("GET", f"/documents/{document['id']}/import/preview")
+    assert preview_response.status_code == 200, preview_response.text
+    preview = preview_response.json()
+    assert preview["valid_count"] == 1
+    assert preview["vouchers"][0]["voucher_type"] == "Sales"
+    assert preview["vouchers"][0]["reference"] == "SALE-1"
+    assert preview["vouchers"][0]["party"] == "Alpha Retail"
+    assert preview["vouchers"][0]["gstin"] == "27ABCDE1234F1Z5"
+    assert preview["vouchers"][0]["total"] == "1180.00"
+
+    empty_response = upload(ctx, "SAP_R1_empty.csv", content.getvalue().splitlines()[0].encode("utf-8"), kind="invoice")
+    assert empty_response.status_code == 201, empty_response.text
+    empty_preview, _ = ctx.call("GET", f"/documents/{empty_response.json()['id']}/import/preview")
+    assert empty_preview.status_code == 200
+    assert empty_preview.json()["vouchers"] == []
+    assert any("No invoice rows" in warning for warning in empty_preview.json()["warnings"])
+
+
+def test_gst_summary_html_xls_upload_is_not_mistaken_for_invoice_detail(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    content = b"""<html><body><table>
+    <tr><th>Particulars</th><th>No. of vouchers</th><th>Taxable Value</th><th>Integrated Tax</th><th>Central Tax</th><th>State Tax</th><th>Cess</th><th>Tax Amount</th><th>Invoice Amount</th></tr>
+    <tr><td>B2B Invoices - 4A, 4B, 4C, 6B, 6C</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>
+    <tr><td>Taxable Sales</td><td>1</td><td>8644.07</td><td>0.00</td><td>777.97</td><td>777.97</td><td>0.00</td><td>1555.93</td><td>10200.00</td></tr>
+    </table></body></html>"""
+    response = upload(ctx, "GSTR-1 Summary.xls", content, kind="invoice")
+    assert response.status_code == 201, response.text
+    preview_response, _ = ctx.call("GET", f"/documents/{response.json()['id']}/import/preview")
+    assert preview_response.status_code == 200
+    preview = preview_response.json()
+    assert preview["vouchers"] == []
+    assert any("not invoice-level details" in warning for warning in preview["warnings"])
+
+
+def test_legacy_xls_upload_is_inferred_as_excel(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    signature = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    response = upload(ctx, "gstr-2a.xls", signature + b"x" * 24)
+    assert response.status_code == 201, response.text
+    assert response.json()["kind"] == "excel"
+
+
+def test_invoice_upload_accepts_legacy_xls_documents(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    signature = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    response = upload(ctx, "gstr-2a.xls", signature + b"x" * 24, kind="invoice")
+    assert response.status_code == 201, response.text
+    assert response.json()["kind"] == "invoice"
 
 
 def test_tax_invoice_form_workbook_parses_sales_and_multiple_business_purchase_sections():
@@ -662,6 +1094,226 @@ def test_tax_invoice_form_workbook_parses_sales_and_multiple_business_purchase_s
     checked = parse_sheet(content, "state-tax-return.xlsx", None, "test", "Cash")
     assert len(checked.vouchers) == 12
     assert all(not draft.errors for draft in checked.vouchers)
+
+
+def test_gst_2b_workbook_imports_purchase_invoices_and_avoids_itemwise_duplicates():
+    from openpyxl import Workbook
+    from app.domains.documents.parsers import parse_sheet
+
+    workbook = Workbook()
+    invoices = workbook.active
+    invoices.title = "B2B Invoices"
+    invoices.append(["Supplier Name", "Supplier GSTIN", "Invoice No", "Invoice Date", "Invoice Value",
+                     "Taxable Value", "IGST", "CGST", "SGST", "CESS", "POS"])
+    invoices.append(["Alpha Supplies", "27ABCDE1234F1Z5", "INV-1", date(2026, 11, 1),
+                     1180, 1000, 180, 0, 0, 0, "Maharashtra"])
+    invoices.append(["Beta Stores", "29ABCDE1234F1Z2", "INV-2", date(2026, 11, 2),
+                     238, 200, 0, 18, 18, 2, "Karnataka"])
+
+    itemized = workbook.create_sheet("B2B Itemwise")
+    itemized.append(["Supplier Name", "Supplier GSTIN", "Invoice No", "Invoice Date", "Invoice Value",
+                     "Taxable Value", "IGST", "CGST", "SGST", "CESS", "POS"])
+    itemized.append(["Alpha Supplies", "27ABCDE1234F1Z5", "INV-1", date(2026, 11, 1),
+                     1180, 1000, 180, 0, 0, 0, "Maharashtra"])
+
+    notes = workbook.create_sheet("Credit Debit Notes")
+    notes.append(["Supplier Name", "Supplier GSTIN", "Note No", "Note Date", "Taxable Value", "IGST"])
+    notes.append(["Alpha Supplies", "27ABCDE1234F1Z5", "CN-1", date(2026, 11, 3), 50, 9])
+
+    content = io.BytesIO()
+    workbook.save(content)
+    parsed = parse_sheet(content.getvalue(), "gstr-2b.xlsx", None, "test", import_gst_return=True)
+
+    assert len(parsed.vouchers) == 2
+    assert [draft.reference for draft in parsed.vouchers] == ["INV-1", "INV-2"]
+    assert all(draft.voucher_type == "Purchase" and not draft.errors for draft in parsed.vouchers)
+    assert [draft.party for draft in parsed.vouchers] == ["Alpha Supplies", "Beta Stores"]
+    assert [draft.debit for draft in parsed.vouchers] == [Decimal("1180.00"), Decimal("238.00")]
+    assert [draft.credit for draft in parsed.vouchers] == [Decimal("1180.00"), Decimal("238.00")]
+    assert {line.ledger for line in parsed.vouchers[1].lines} >= {
+        "Purchase Account", "Input CGST", "Input SGST", "Input CESS", "Beta Stores",
+    }
+    assert any("Credit/debit notes" in warning for warning in parsed.warnings)
+    assert any("Item-wise tabs were skipped" in warning for warning in parsed.warnings)
+
+
+def test_gst_workbook_splits_combined_cgst_sgst_and_flags_unrepresentable_amounts():
+    from openpyxl import Workbook
+    from app.domains.documents.parsers import parse_sheet
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "B2B"
+    sheet.append(["Supplier Name", "GSTIN", "Invoice Number", "Invoice Date", "Invoice Value",
+                  "Taxable Value", "CGST + SGST", "POS"])
+    sheet.append(["Gamma Services", "27ABCDE1234F1Z5", "INV-3", date(2026, 11, 4), 118, 100, 18, "Maharashtra"])
+    sheet.append(["Delta Services", "27ABCDE1234F1Z6", "INV-4", date(2026, 11, 5), 100.01, 100, 0.01, "Maharashtra"])
+
+    content = io.BytesIO()
+    workbook.save(content)
+    parsed = parse_sheet(content.getvalue(), "gst-2a.xlsx", None, "test", import_gst_return=True)
+
+    assert len(parsed.vouchers) == 2
+    assert not parsed.vouchers[0].errors
+    assert [(line.ledger, line.amount) for line in parsed.vouchers[0].lines if line.ledger in {"Input CGST", "Input SGST"}] == [
+        ("Input CGST", Decimal("9.00")), ("Input SGST", Decimal("9.00"))
+    ]
+    assert any("cannot be split evenly" in error for error in parsed.vouchers[1].errors)
+
+
+def test_gst_portal_multilevel_invoice_headers_are_combined():
+    from openpyxl import Workbook
+    from app.domains.documents.parsers import parse_sheet
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "B2B"
+    sheet.append(["GSTIN of supplier", "Trade/Legal name of the Supplier", "Invoice details", None, None, None,
+                  "Place of supply", "Supply Attract Reverse Charge", "Rate (%)", "Taxable Value (INR)",
+                  "Tax Amount", None, None, None])
+    sheet.append([None, None, "Invoice number", "Invoice type", "Invoice Date", "Invoice Value",
+                  None, None, None, None, "Integrated Tax", "Central Tax", "State/UT tax", "Cess"])
+    sheet.append(["27ABCDE1234F1Z5", "Alpha Supplies", "INV-PORTAL-1", "Regular", date(2026, 11, 6),
+                  1180, "Maharashtra", "No", 18, 1000, 180, 0, 0, 0])
+    content = io.BytesIO()
+    workbook.save(content)
+
+    parsed = parse_sheet(content.getvalue(), "gst-portal-2a.xlsx", None, "test", import_gst_return=True)
+    assert len(parsed.vouchers) == 1
+    draft = parsed.vouchers[0]
+    assert draft.voucher_type == "Purchase"
+    assert draft.reference == "INV-PORTAL-1"
+    assert draft.party == "Alpha Supplies"
+    assert draft.date == date(2026, 11, 6)
+    assert draft.debit == draft.credit == Decimal("1180.00")
+    assert not draft.errors
+
+
+def test_tax_invoice_workbook_with_offset_columns_groups_invoice_lines():
+    from openpyxl import Workbook
+    from app.domains.documents.parsers import parse_sheet
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append([None, "PURCHASE"])
+    sheet.append([None, "Name and address of", None, "GSTIN", "Taxinvoice No.", "Date of Tax",
+                  "Name", "Code", "Quantity /", "Taxable", "Amount", "Amount", "Amount", "Total"])
+    sheet.append([None, "of selling dealer", None, None, None, "invoice", None, None, "Measure",
+                  "value of", "of IGST tax", "of CGST tax", "of SGST tax", "amount of"])
+    sheet.append([None, None, None, None, None, None, None, None, "ITEM", "goods",
+                  "charged.", "charged.", "charged.", "taxinvoice"])
+
+    for taxable, tax in ((100, 4.5), (200, 9)):
+        row = [None] * 14
+        row[1] = "Alpha Supplies"
+        row[3] = "27ABCDE1234F1Z5"
+        row[4] = "INV-CSV-1"
+        row[5] = date(2026, 11, 7)
+        row[9] = taxable
+        row[10] = 0
+        row[11] = tax
+        row[12] = tax
+        row[13] = 327.19
+        sheet.append(row)
+
+    content = io.BytesIO()
+    workbook.save(content)
+    parsed = parse_sheet(content.getvalue(), "offset-columns.xlsx", None, "test")
+
+    assert len(parsed.vouchers) == 1
+    draft = parsed.vouchers[0]
+    assert draft.voucher_type == "Purchase"
+    assert draft.reference == "INV-CSV-1"
+    assert draft.date == date(2026, 11, 7)
+    assert draft.party == "Alpha Supplies"
+    assert draft.gstin == "27ABCDE1234F1Z5"
+    assert draft.invoice_total == Decimal("327.19")
+    assert draft.debit == draft.credit == Decimal("327.19")
+    round_off = next(line for line in draft.lines if line.ledger == "Round Off")
+    assert round_off.amount == Decimal("0.19") and round_off.is_debit
+    assert not draft.errors
+
+
+def test_offset_tax_invoice_sales_uses_customer_and_gstin_from_row():
+    from openpyxl import Workbook
+    from app.domains.documents.parsers import parse_sheet
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append([None, "SALE"])
+    sheet.append([None, "Name and address of", None, "GSTIN", "Taxinvoice No.", "Date of Tax",
+                  "Name", "Code", "Quantity /", "Taxable", "Amount", "Amount", "Amount", "Total"])
+    sheet.append([None, "of selling dealer", None, None, None, "invoice", None, None, "Measure",
+                  "value of", "of IGST tax", "of CGST tax", "of SGCT tax", "amount of"])
+    sheet.append([None, None, None, None, None, None, None, None, "ITEM", "goods",
+                  "charged.", "charged.", "charged.", "taxinvoice"])
+    sheet.append([None, "Buyer Ltd", None, "27ABCDE1234F1Z5", "S-001", date(2026, 11, 7),
+                  None, None, None, 1000, 0, 25, 25, 1050])
+
+    content = io.BytesIO()
+    workbook.save(content)
+    parsed = parse_sheet(content.getvalue(), "offset-sales.xlsx", None, "test")
+
+    assert len(parsed.vouchers) == 1
+    draft = parsed.vouchers[0]
+    assert draft.voucher_type == "Sales"
+    assert draft.party == "Buyer Ltd"
+    assert draft.gstin == "27ABCDE1234F1Z5"
+    assert not draft.requires_party_ledger
+    assert draft.debit == draft.credit == Decimal("1050.00")
+    assert not draft.errors
+
+
+def test_gst_compact_supplier_export_headers_parse_with_underscored_2a_filename():
+    from openpyxl import Workbook
+    from app.domains.documents.parsers import parse_sheet
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "B2B"
+    sheet.append(["SR NO", "INVOICE NO", "INVOICE DT", "GSTIN", "REV. CHRG", "NAME",
+                  "RATE", "TAX. VAL", "IGST", "CGST", "SGST", "CESS"])
+    sheet.append([1, "INV-5", date(2026, 11, 7), "27ABCDE1234F1Z5", "N", "Epsilon Traders",
+                  5, 100, 0, 2.5, 2.5, 0])
+    sheet.append([2, "INV-5", date(2026, 11, 7), "27ABCDE1234F1Z5", "N", "Epsilon Traders",
+                  18, 50, 9, 0, 0, 0])
+    content = io.BytesIO()
+    workbook.save(content)
+
+    parsed = parse_sheet(content.getvalue(), "sciGST_2a.xlsx", None, "test", import_gst_return=True)
+
+    assert len(parsed.vouchers) == 1
+    draft = parsed.vouchers[0]
+    assert draft.reference == "INV-5"
+    assert draft.party == "Epsilon Traders"
+    assert draft.debit == draft.credit == Decimal("164.00")
+    assert not draft.errors
+
+
+def test_gst_workbook_skips_total_footer_and_explains_missing_b2b_table():
+    from openpyxl import Workbook
+    from app.domains.documents.parsers import parse_sheet
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "B2B"
+    sheet.append(["Supplier Name", "GSTIN", "Invoice No", "Invoice Date", "Invoice Value",
+                  "Taxable Value", "IGST"])
+    sheet.append(["Total", None, None, None, None, 1000, 180])
+    content = io.BytesIO()
+    workbook.save(content)
+
+    parsed = parse_sheet(content.getvalue(), "gstr2a.xlsx", None, "test", import_gst_return=True)
+    assert parsed.vouchers == []
+    assert any("No invoice rows" in warning for warning in parsed.warnings)
+
+    summary = Workbook()
+    summary.active["A1"] = "GSTR-2A summary"
+    content = io.BytesIO()
+    summary.save(content)
+    parsed = parse_sheet(content.getvalue(), "gstr2a-summary.xlsx", None, "test", import_gst_return=True)
+    assert parsed.vouchers == []
+    assert any("No supported GST B2B invoice table" in warning for warning in parsed.warnings)
 
 
 def test_tax_invoice_form_groups_contiguous_detail_rows_into_one_invoice():
@@ -810,6 +1462,7 @@ def test_itemized_vouchrit_purchase_posts_default_ledgers_and_inventory(server, 
         "ledger": [{"name": name, "parent": "Current Assets"} for name in ledger_names],
         "voucher_type": VTYPES,
         "stock_item": [{"name": name} for name in stock_names],
+        "unit": [{"name": name} for name in ("Pkt", "CASE")],
     })
     doc = upload(ctx, sample.name, sample.read_bytes()).json()
     response, bridge = ctx.call("POST", f"/documents/{doc['id']}/import/post", json={})
@@ -821,8 +1474,66 @@ def test_itemized_vouchrit_purchase_posts_default_ledgers_and_inventory(server, 
     assert [(line["ledger"], line["is_debit"]) for line in first["lines"]] == [
         ("Purchase Account", True), ("Input CGST", True), ("Input SGST", True), ("Bharat Traders", False)
     ]
+    assert first["lines"][0]["is_inventory_accounting"] is True
+    assert first["lines"][-1]["bill_ref"] == "AS/1965/22"
     assert len(first["inventory"]) == 3
     assert first["inventory"][0]["direction"] == "in" and first["inventory"][0]["stock_item"] in stock_names
+    assert first["inventory"][0]["accounting_ledger"] == "Purchase Account"
+
+
+def test_sales_invoice_post_assigns_buyer_and_sales_ledger(server, api, ws_url, org_id, monkeypatch):
+    from app.domains.documents import parsers
+
+    buyer = "Rahman Undergarments"
+    stock_item = "Socks in Dozn"
+    draft = parsers.Draft(
+        index=1,
+        voucher_type="Sales",
+        date=date(2026, 11, 15),
+        reference="89",
+        narration="Sales invoice 89",
+        party=buyer,
+        invoice_total=Decimal("35910.00"),
+        lines=[
+            parsers.Line(
+                "Sales Account", Decimal("34200.00"), False,
+                ledger_candidates=("Sales Account", "Sales"),
+                is_inventory_accounting=True,
+            ),
+            parsers.Line("Output CGST", Decimal("855.00"), False),
+            parsers.Line("Output SGST", Decimal("855.00"), False),
+            parsers.Line(buyer, Decimal("35910.00"), True, is_party=True),
+        ],
+        inventory=[
+            parsers.InventoryLine(
+                stock_item, Decimal("300"), "doz", Decimal("114.00"), Decimal("34200.00"), "out",
+                accounting_ledger_candidates=("Sales Account", "Sales"),
+            )
+        ],
+    )
+    monkeypatch.setattr(parsers, "pdf_requires_ocr", lambda _data: False)
+    monkeypatch.setattr(parsers, "parse_invoice_pdf", lambda *_args: parsers.Parsed(vouchers=[draft]))
+    ctx = ctx_for(server, api, ws_url, org_id, masters={
+        "ledger": [
+            {"name": name, "parent": "Current Assets"}
+            for name in (buyer, "Sales Account", "Output CGST", "Output SGST")
+        ],
+        "voucher_type": VTYPES,
+        "stock_item": [{"name": stock_item}],
+        "unit": [{"name": "doz"}],
+    })
+    document = upload(ctx, "sales-89.pdf", PDF, kind="invoice").json()
+
+    response, bridge = ctx.call("POST", f"/documents/{document['id']}/import/post", json={})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["succeeded"] == 1
+    voucher = jobs_of(bridge)[0]["voucher"]
+    party = next(line for line in voucher["lines"] if line["is_party"])
+    sales_line = next(line for line in voucher["lines"] if line["is_inventory_accounting"])
+    assert (party["ledger"], party["bill_ref"], party["is_debit"]) == (buyer, "89", True)
+    assert (sales_line["ledger"], sales_line["is_debit"]) == ("Sales Account", False)
+    assert voucher["inventory"][0]["accounting_ledger"] == "Sales Account"
 
 
 def test_sheet_problems_are_reported_per_row(server, api, ws_url, org_id):
