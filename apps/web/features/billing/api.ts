@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 
 import { apiDownload, apiRequest } from "@/lib/api/client";
+import { queryKeys } from "@/lib/api/query-keys";
 import { NO_MUTATION_RETRY } from "@/lib/api/retry";
 import {
   adminAuditPageSchema,
@@ -9,6 +10,7 @@ import {
   billingSchema,
   importTemplateReviewSchema,
   messageSchema,
+  unsupportedFileSchema,
 } from "@/lib/api/schemas";
 
 const keys = {
@@ -172,5 +174,52 @@ export function useSetUserActive() {
         is_active: z.boolean(),
       }), { method: "PATCH", body: { is_active: input.is_active, reason: input.reason } }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: keys.admin }),
+  });
+}
+
+export function useAdminUnsupportedFiles(enabled: boolean, status: "open" | "resolved" | "all") {
+  return useQuery({
+    queryKey: queryKeys.adminUnsupportedFiles(status),
+    enabled,
+    queryFn: ({ signal }) =>
+      apiRequest(`/admin/unsupported-files?status=${status}`, z.array(unsupportedFileSchema), { signal }),
+  });
+}
+
+export function useDownloadUnsupportedFile() {
+  return useMutation({
+    retry: NO_MUTATION_RETRY,
+    mutationFn: async (input: { id: string; filename: string }) => {
+      const blob = await apiDownload(`/admin/unsupported-files/${input.id}/download`);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = input.filename;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    },
+  });
+}
+
+export function useUpdateUnsupportedFileStatus() {
+  const qc = useQueryClient();
+  return useMutation({
+    retry: NO_MUTATION_RETRY,
+    mutationFn: (input: { id: string; status: "open" | "resolved" }) =>
+      apiRequest(`/admin/unsupported-files/${input.id}`, unsupportedFileSchema, {
+        method: "PATCH",
+        body: { status: input.status },
+      }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["platform-admin", "unsupported-files"] }),
+  });
+}
+
+export function useDeleteUnsupportedFile() {
+  const qc = useQueryClient();
+  return useMutation({
+    retry: NO_MUTATION_RETRY,
+    mutationFn: (id: string) =>
+      apiRequest(`/admin/unsupported-files/${id}`, z.null(), { method: "DELETE" }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["platform-admin", "unsupported-files"] }),
   });
 }

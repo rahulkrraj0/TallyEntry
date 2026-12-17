@@ -788,6 +788,519 @@ Total Invoice Amount 1722.80
     assert purchase.inventory == [] and purchase.errors == []
 
 
+def test_pdf_requires_ocr_when_page_has_large_scan_image_and_sparse_header_text(monkeypatch):
+    from app.domains.documents.parsers import pdf_requires_ocr
+
+    class Page:
+        def __init__(self, text, images):
+            self._text = text
+            self.width = 600
+            self.height = 800
+            self.images = images
+
+        def extract_text(self):
+            return self._text
+
+    class Pdf:
+        def __init__(self, pages):
+            self.pages = pages
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    small_qr = [{"width": 80, "height": 80}]
+    full_scan = [{"width": 550, "height": 700}]
+    monkeypatch.setitem(
+        sys.modules,
+        "pdfplumber",
+        SimpleNamespace(open=lambda _source: Pdf([Page("X" * 900, small_qr)])),
+    )
+    assert pdf_requires_ocr(b"%PDF") is False
+
+    monkeypatch.setitem(
+        sys.modules,
+        "pdfplumber",
+        SimpleNamespace(open=lambda _source: Pdf([Page("Page 1 of 3 Party: SALONI VNO:11554", full_scan)])),
+    )
+    assert pdf_requires_ocr(b"%PDF") is True
+
+
+def test_pdf_invoice_parser_supports_box_qty_and_bill_to_columns():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+
+    page = """TAX INVOICE ORIGINAL FOR RECIPIENT
+           CROP STAR AGRO SOLUTION &
+                                           Invoice No.       Invoice Date
+           COMPANY                       CSUP/26-27/1398     30/11/2026
+                                      Transport Name Sale Agent  E-way Bill No.
+           GSTIN: 09AAVFC7603A1ZG
+ BILL TO                              SHIP TO
+ M/S GOSHWAMI KHAD BHANDAR            M/S GOSHWAMI KHAD BHANDAR
+ GSTIN: 09BAYPG7812B1ZI Place of Supply: Uttar Pradesh
+  S.NO.          ITEMS            HSN     BOX     QTY.    RATE    AMOUNT
+   1    UPL TOTAL 160 GM X 10     38089390 5       50PCS  326.27   16,313.56
+   2    INDOFILL M 45- 1 KG X20   38089290 10     200 PCS  322.03   64,406.78
+                       CGST @9%        -   -          -       -     ₹ 7,264.83
+                       SGST @9%        -   -          -       -     ₹ 7,264.83
+                          TOTAL                      250             ₹ 95,250
+                                                 Authorised Signatory For
+                                             CROP STAR AGRO SOLUTION & COMPANY
+"""
+    voucher = parse_invoice_pdf_pages([page], "goshwami.jpg", "09BAYPG7812B1ZI").vouchers[0]
+    assert voucher.errors == []
+    assert (voucher.voucher_type, voucher.reference, voucher.date.isoformat()) == ("Purchase", "CSUP/26-27/1398", "2026-11-30")
+    assert voucher.seller_name == "CROP STAR AGRO SOLUTION & COMPANY"
+    assert voucher.buyer_name == "M/S GOSHWAMI KHAD BHANDAR"
+    assert voucher.invoice_total == Decimal("95250.00")
+    assert [(i.stock_item, i.hsn_code, i.quantity, i.amount) for i in voucher.inventory] == [
+        ("UPL TOTAL 160 GM X 10", "38089390", Decimal("50"), Decimal("16313.56")),
+        ("INDOFILL M 45- 1 KG X20", "38089290", Decimal("200"), Decimal("64406.78")),
+    ]
+
+
+def test_pdf_invoice_parser_supports_scanned_summary_and_textile_bill_ocr_layouts():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+
+    summary_page = """S.N. COMPUTER
+2ND FLOOR, SHAHI MARKET, GORAKHPUR, 273001
+GST - 09BCWPT1106P1ZR & PAN NO - BCWPT1106P
+TAX- Invoice-Summary
+Invoice No. : 19
+Invoice Date : 31-10-2026
+BILL TO PARTY | OCTOBER 2026
+ZEBION INFOTECH PVT: LTD.
+GSTIN :-27AAACZ4389C1Z5
+1 | Grand Total Payment (AB15) | | | 7500.00 | 18% | 1350.00 | 0% | 0.00 | 8850.00
+Total Amount Excluding Tax 7500.00
+Add : CGST 1350.00
+Add : SGST 0.00
+Total Amount Including Tax( Round Of) 8850.00
+"""
+    zebion = parse_invoice_pdf_pages([summary_page], "zebion.png", "09BCWPT1106P1ZR").vouchers[0]
+    assert zebion.errors == []
+    assert (zebion.voucher_type, zebion.reference, zebion.seller_name, zebion.buyer_name, zebion.invoice_total) == (
+        "Sales", "19", "S.N. COMPUTER", "ZEBION INFOTECH PVT: LTD.", Decimal("8850.00"),
+    )
+
+    textile_p1 = """Page 1 of 3
+HARI OM AGENCY
+Party: SALONI FASHION VNO:11554
+ANIL TEXTILE
+GSTIN:24ADXPC8831D1ZH PAN NO.:ADXPC8831D
+TAX INVOICE
+Buyer: SALONI FASHION BILL NO. : 913
+GSTIN: 09BZPPA6712A1ZN DATE : 24/10/26
+STATION: KHALILABAAD -> (1690 km) HSN:540752
+1 | MASALA MAGIE | 6*5 | 30 | 245.00 | 7350.00
+2 | ROMEO | 6*5 | 30 | 220.00 | 6600.00
+3 | BUMPER MELA | 6*6 | 36 | 230.00 | 8280.00
+SUB TOTAL 96 22230.00
+IGST @ 5.00% on Taxable Value 22, 230.00 = 1, 111.50
+DUE DAYS:0 Invoice Value 23, 342.00
+TERMS & CONDITIONS:- FOR ANIL TEXTILE
+"""
+    textile_p3 = """Page 3 of 3
+KEJRIWAL SAREES
+GSTIN:24AAUPA9617P2Z0 PAN NO.:AAUPA9617P
+TAX INVOICE
+Buyer: SALONI FASHION(KHALILABAD) BILL NO. : 21349/F
+GSTIN: 09BZPPA6712A1ZN DATE : 02/11/26
+STATION: KHALILABAD HSN:540752
+1 HANGER CB NAMAMI ANIKA KS 12 0.00 720.00 8640.00
+SUB TOTAL 12 0.00 8640.00
+IGST @ 5.00% on Taxable Value 8, 640.00 = 432.00
+DUE DAYS:45 Invoice Value 9, 072.00
+TERMS & CONDITIONS:- FOR KEJRIWAL SAREES
+"""
+    vouchers = parse_invoice_pdf_pages([textile_p1, textile_p3], "salebill.pdf", "09BZPPA6712A1ZN").vouchers
+    assert len(vouchers) == 2 and all(not v.errors for v in vouchers)
+    assert (vouchers[0].reference, vouchers[0].seller_name, vouchers[0].buyer_name, vouchers[0].invoice_total) == (
+        "913", "ANIL TEXTILE", "SALONI FASHION", Decimal("23342.00"),
+    )
+    assert all(item.hsn_code == "540752" for item in vouchers[0].inventory)
+    assert (vouchers[1].reference, vouchers[1].seller_name, vouchers[1].buyer_name, vouchers[1].invoice_total) == (
+        "21349/F", "KEJRIWAL SAREES", "SALONI FASHION(KHALILABAD)", Decimal("9072.00"),
+    )
+
+
+def test_pdf_invoice_parser_supports_service_invoice_from_ocr_text_without_tables():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+
+    ocr_text = """Tax Invoice
+Invoice Number :- UP17SA0126F00012 Invoice Date :- 17/10/2026
+Legal Name : ATUL ENTERPRISES Legal Name : HONDA MOTORCYCLE & SCOOTER INDIA PVT. LTD
+GSTIN No : 09CLVPD6093E1ZN GSTIN No : 06AAACH7467D2ZN
+Description of Service SAC Is Service Taxable SGST/UTGST CGST IGST Total
+FSC CLAIM LABOUR COST
+FOR THE PERIOD 30/09/2026 998729 Yes 1460.00
+                                            0.00         0.00  18   262.80  1722.80
+Total Invoice Amount 1722.80
+"""
+    purchase = parse_invoice_pdf_pages([ocr_text], "service.jpg", "06AAACH7467D2ZN").vouchers[0]
+    assert purchase.errors == []
+    assert purchase.invoice_total == Decimal("1722.80")
+    assert [(l.ledger, l.amount, l.is_debit) for l in purchase.lines] == [
+        ("Purchase Account", Decimal("1460.00"), True),
+        ("Input IGST", Decimal("262.80"), True),
+        ("ATUL ENTERPRISES", Decimal("1722.80"), False),
+    ]
+
+
+def test_invoice_image_upload_supports_webp_and_requires_ocr(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id)
+    webp = b"RIFF\x24\x00\x00\x00WEBP" + b"\x00" * 32
+    doc = upload(ctx, "bill.webp", webp).json()
+    assert doc["kind"] == "invoice" and doc["content_type"] == "image/webp" and doc["ocr_required"] is True
+
+
+def test_pdf_invoice_parser_supports_footwear_etax_and_sayeed_eway_skip():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+    from app.domains.documents.storage import DocumentError
+
+    lancer_p1 = """Version : 1.1 e-Tax Invoice Triplicate For Supplier
+FOOTWEAR (KLICK) INDIA PVT. LTD.
+Sales Depot: Khata no.-156, Bahadurgarh
+GSTIN No. :06AAACF0016G1ZD PAN NO.:AAACF0016G
+Invoice Serial Number :26-27/LCRI-05574
+Invoice Date :02/11/26
+Details Of Receiver (billed to) Details of Consignee (Shipped to)
+SHIV SHANKAR TRADER -SENAPATI
+GSTIN No. : 14BPVPG0370J1ZR, PAN No. :BPVPG0370J
+EX-FACT TOTAL Disc Taxable Value IGST TAX
+1 G-ADVENTURE-22/
+1 BLK-DGR
+6X9 M 64021990 1 16 1399 1399 744.00 11904.
+00
+.00 11904.00 0.00 0.00 0.00 0.00 5.00 595.20
+2 G-SNEAKER-3/1
+WHT-BLK
+6X9 M 64021990 1 24 849 849 472.00 11328.
+00
+.00 11328.00 0.00 0.00 0.00 0.00 5.00 566.40
+GRAND TOTAL 2 40 23232.00 .00 23232.00 0.00 0.00 1161.60
+Gross Total 23232.00
+Add IGST 1161.60
+Add/ Less Round off 0.40
+Invoice Total 24393.20
+"""
+    lancer_p2 = """Version : 1.1 e-Tax Invoice Triplicate For Supplier
+FOOTWEAR (KLICK) INDIA PVT. LTD.
+GSTIN No. :06AAACF0016G1ZD PAN NO.:AAACF0016G
+Invoice Serial Number :26-27/LCRI-05574
+Invoice Date :02/11/26
+Details Of Receiver (billed to) Details of Consignee (Shipped to)
+SHIV SHANKAR TRADER -SENAPATI
+GSTIN No. : 14BPVPG0370J1ZR, PAN No. :BPVPG0370J
+5% 23232.00 0.00 0.00 1161.60 1161.60
+"""
+    lancer_res = parse_invoice_pdf_pages([lancer_p1, lancer_p2], "lancer.pdf", "14BPVPG0370J1ZR").vouchers
+    assert len(lancer_res) == 1
+    lv = lancer_res[0]
+    assert lv.errors == []
+    assert (lv.reference, lv.seller_name, lv.buyer_name, lv.invoice_total) == (
+        "26-27/LCRI-05574", "FOOTWEAR (KLICK) INDIA PVT. LTD.", "SHIV SHANKAR TRADER -SENAPATI", Decimal("24393.20"),
+    )
+    assert [(i.stock_item, i.hsn_code, i.quantity, i.unit, i.amount) for i in lv.inventory] == [
+        ("G-ADVENTURE-22/1 BLK-DGR", "64021990", Decimal("16"), "PRS", Decimal("11904.00")),
+        ("G-SNEAKER-3/1 WHT-BLK", "64021990", Decimal("24"), "PRS", Decimal("11328.00")),
+    ]
+    assert ("Round Off", Decimal("0.40"), False) in [(l.ledger, l.amount, l.is_debit) for l in lv.lines]
+
+    sayeed_p1 = """Tax Invoice
+Sayeed Textile
+GSTIN/UIN: 19COWPS8111J1Z2
+Buyer (Bill to)
+Aman Garments
+GSTIN/UIN: 09EUPPS1440P1ZQ
+Invoice No.: ST/659/26-27
+Dated: 6-Dec-26
+1 Pant 620342 186.00 pcs 255.00 pcs 47,430.00
+Output IGST @5% 5 % 2,371.50
+Round Off 0.50
+Total 186.00 pcs ₹ 49,802.00
+Declaration
+for Sayeed Textile
+"""
+    eway = """e-Way Bill
+E-Way Bill No: 8617 8029 5817
+Document No. ST/659/26-27
+"""
+    sayeed_p2 = """Tax Invoice
+Sayeed Textile
+GSTIN/UIN: 19COWPS8111J1Z2
+Buyer (Bill to)
+Aman Garments
+GSTIN/UIN: 09EUPPS1440P1ZQ
+Invoice No.: ST/676/26-27
+Dated: 8-Dec-26
+1 Pant 620342 374.00 pcs 255.00 pcs 95,370.00
+Output IGST @5% 5 % 4,768.50
+Less : Round Off (-)0.50
+Total 374.00 pcs ₹ 1,00,138.00
+Declaration
+for Sayeed Textile
+"""
+    sayeed_res = parse_invoice_pdf_pages([sayeed_p1, eway, sayeed_p2], "sayeed.pdf", "09EUPPS1440P1ZQ").vouchers
+    assert len(sayeed_res) == 2 and all(not v.errors for v in sayeed_res)
+    assert [(v.reference, v.seller_name, v.invoice_total) for v in sayeed_res] == [
+        ("ST/659/26-27", "Sayeed Textile", Decimal("49802.00")),
+        ("ST/676/26-27", "Sayeed Textile", Decimal("100138.00")),
+    ]
+
+    eway_with_banner = """Portal Copy
+e-Way Bill
+E-Way Bill No: 8617 8029 5817
+E-Way Bill Date: 08/12/2026 06:47 PM
+Part - A
+Document Type: Tax Invoice
+GSTIN of Supplier 19COWPS8111J1Z2,SAYEED TEXTILE
+Document No. ST/659/26-27
+Part - B
+"""
+    with pytest.raises(DocumentError, match="Only e-Way Bill pages"):
+        parse_invoice_pdf_pages([eway_with_banner], "eway-only.pdf", "09EUPPS1440P1ZQ")
+
+
+def test_pdf_invoice_parser_supports_fertilizer_digitek_and_agrawal_einvoice_layouts():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+
+    tibrewal_1 = """Customer Signature
+BANK DETAILS :- Tibrewal Trading Company.
+A/c 02842790000088 IFSC - HDFC0000284
+TAX INVOICE                                    Orig/Dupl/Trip
+Tibrewal Trading Company
+(a div of Tibrewal Agencies P Ltd.)
+B-1, Hari Om Nagar Colony, Civil Lines       Phone :- 0551-2333363
+Dist: Gorakhpur - 273001                     Mobile :- 6386813124
+Uttar Pradesh                                CIN:UP1109UP1993PTC015975
+Dealers of Fertilizer, Pesticide, Seed & Cement   GST.No: 09AAACT8415D1ZG
+Name & Address of Consignee/Buyer          Invoice No.     2174TTCFT     Date   18/11/2026
+Goswami Khad Bhandr Sadanand1512819        Book No.        44
+Sadanand                                   Challan No.                   Date
+Mahadeva Bazar                             Order No.
+Gorakhpur                                  Despatch From   UP53ET6687    Gorakhpur RH
+09-Uttar Pradesh                           LR/GR No.                     Date
+PAN BADPG1416J Mob. 8052154444,7905252737  Doc.Thr.
+GSTIN 09BADPG1416J1ZY                      EWB/IRN         feccb37944966de390440743865d529fed06b46c690f3
+S.N. | Description | HSN/SAC | Net Rate | Tax % | Quantity | Rate | Txbl Amt. | Amount
+1 | UREA HURL 45Kg. | 31021000 | 255.00 | 5.00 | 200.000 BAG | 242.857 | 48571.43 | 48571.43
+Bill Amount in words :                     Sub Total              200.000              48571.43
+Rs. Fifty-one thousand Only                                       CGST+SGST %           2428.57
+Tax   Sat   Txbl Amt.   Tax Amt.   Sat Amt.
+5.00        48571.43    2428.57                                   Discount
+                                                                  Round off                0.00
+CGST 1214.29   SGST 1214.28                                       Bill Amount          51000.00
+"""
+    t1 = parse_invoice_pdf_pages([tibrewal_1], "t1.jpg", "09BADPG1416J1ZY").vouchers[0]
+    assert not t1.errors
+    assert t1.voucher_type == "Purchase"
+    assert t1.reference == "2174TTCFT"
+    assert t1.date == date(2026, 11, 18)
+    assert t1.seller_name == "Tibrewal Trading Company"
+    assert t1.seller_gstin == "09AAACT8415D1ZG"
+    assert t1.buyer_name == "Goswami Khad Bhandr Sadanand1512819"
+    assert t1.buyer_gstin == "09BADPG1416J1ZY"
+    assert t1.invoice_total == Decimal("51000.00")
+    assert len(t1.inventory) == 1
+    assert (t1.inventory[0].stock_item, t1.inventory[0].hsn_code, t1.inventory[0].quantity, t1.inventory[0].unit, t1.inventory[0].gst_rate) == (
+        "UREA HURL 45Kg.", "31021000", Decimal("200.000"), "BAG", Decimal("5.00")
+    )
+    assert [(line.ledger, line.amount, line.is_debit) for line in t1.lines if not line.is_party] == [
+        ("Purchase Account", Decimal("48571.43"), True),
+        ("Input CGST", Decimal("1214.29"), True),
+        ("Input SGST", Decimal("1214.28"), True),
+    ]
+
+    tibrewal_2 = tibrewal_1.replace("2174TTCFT", "2284TTCFT").replace("18/11/2026", "25/11/2026").replace("UREA HURL 45Kg.", "UREA MATIX 45Kg.")
+    t2 = parse_invoice_pdf_pages([tibrewal_2], "t2.jpg", "09BADPG1416J1ZY").vouchers[0]
+    assert not t2.errors and t2.reference == "2284TTCFT" and t2.inventory[0].stock_item == "UREA MATIX 45Kg."
+
+    tibrewal_2_real_ocr = """d    ~                              TAX INVOICE                                Orig/Dupl/Trlp
+  =a                  ~ Tibrewal Trading Company
+| Nl                      (a div of Tibrewal Agencies P Ltd.)
+| B-1. Hark Om Nagar Colony. Civil Lines                          Phone :- 0551-2333363
+Dist: Gorakhpur - 273001                            Mobile - 6386813124
+| Uttar Pradesh                                   GIN:UP1109UP1993PTCO15075                      4
+| Dealers of Fertilizer, Pesticide, Seed & Cement                     GST No: 09AAACT8415D12G                           2
+| Name & Address of ConsigneeBuyer                        Invoice No.     2284TTCFT       Date 25/11/2026
+Goswami Khad Bhandr Sadanand1512819                                  Book No               46
+Sadanand                                     Challan No,                    Date
+Mahadeva Bazar                                 Order No.
+Gorakhpur                                                                                                           Despatch From           UP53BT3382                       Gorakhpur RH
+00-Uttar Pradesh                                 LR/GR No.                    Date
+PAN BADPG1416) Mob. 8052154444,7905252737                   Doc Thr.
+GSTIN 09BADPG1416)12Y  Vv      LZ            EWB/IRN      ab809af4 1c030460874d55¢7a6112d3c6 1 44adcOe3b8e
+76274684716c21cBebO
+1 | UREA MATIX 45Kg.             31021000     255.00)        200.000 BAG     242.85    48571.43     48571.4
+Bill Amount in words :                                                  Sub Total                              200.000                                                                48571.4
+Rs. Fifty-one thousand Only                                                                                  CGST+SGST %                                  3                           2428.5
+Tax Sat     Txbl Amt.    TaxAmt.  SatAmt.
+5.00         48571.43     2428.57                   Discount
+—    —       —                         Round off                              0.00
+| COST 121420 SGST aZi428 ~~    Bill Amount                     51
+"""
+    t2_real = parse_invoice_pdf_pages([tibrewal_2_real_ocr], "2284_ocr.jpeg", "09BADPG1416J1ZY").vouchers[0]
+    assert not t2_real.errors
+    assert (t2_real.reference, t2_real.date, t2_real.seller_name, t2_real.buyer_name) == (
+        "2284TTCFT", date(2026, 11, 25), "Tibrewal Trading Company", "Goswami Khad Bhandr Sadanand1512819",
+    )
+    assert (t2_real.seller_gstin, t2_real.buyer_gstin, t2_real.invoice_total) == (
+        "09AAACT8415D1ZG", "09BADPG1416J1ZY", Decimal("51000.00"),
+    )
+    assert t2_real.inventory[0].amount == Decimal("48571.43") and t2_real.inventory[0].gst_rate == Decimal("5.00")
+    assert [(line.ledger, line.amount, line.is_debit) for line in t2_real.lines if not line.is_party] == [
+        ("Purchase Account", Decimal("48571.43"), True),
+        ("Input CGST", Decimal("1214.29"), True),
+        ("Input SGST", Decimal("1214.28"), True),
+    ]
+
+    agrawal = """Customer Signature
+Digitek Softwares - 9839458658
+TAX INVOICE              (DUPLICATE FOR TRANSPORTER)        e-Invoice
+IRN : 4a36ef3ce5068c43320a7baacc5565a03d24027d6cbb8-
+      58adfe5229ce667ff8c
+Ack No. : 142621923263492
+Ack Date : 28-Nov-26
+AGRAWAL FERTILIZERS                    Invoice No.     e-Way Bill No.   Dated
+3rd Floor, Gallent Landmark, Bank Road 841/AF/G        431803667761     28-Nov-26
+Gorakhpur
+GSTIN/UIN : 09AACHP1748N1ZP
+State Name : Uttar Pradesh, Code : 09
+Contact : +91-99355270105
+Consignee (Ship to)
+Goswami Khad Bhandar
+Bhadarkhas Mahadeva Bazar, Khajni Gorakhpur-273211
+GSTIN/UIN : 09BADPG1416J1ZY
+State Name : Uttar Pradesh, Code : 09
+Buyer (Bill to)
+Goswami Khad Bhandar
+Bhadarkhas Mahadeva Bazar, Khajni Gorakhpur-273211
+GSTIN/UIN : 09BADPG1416J1ZY
+Sl No. | Description of Goods | HSN/SAC | Quantity | Rate (Incl. of Tax) | Rate | per | Amount
+1 | DAP NFL | 31053000 | 100.00 BAG | 1,330.000 | 1,266.667 | BAG | 1, 26,666.700
+                                       CGST                         3,166.668
+                                       SGST                         3,166.668
+Less :       Roudoff                                                (-)0.036
+             Total                     100.00 BAG                   ₹ 1,33,000.000
+HSN/SAC    Taxable Value   CGST Rate   Amount     SGST/UTGST Rate   Amount     Total Tax Amount
+31053000   1,26,666.700    2.50%       3,166.668  2.50%             3,166.668  6,333.336
+Total      1,26,666.700                3,166.668                    3,166.668  6,333.336
+for AGRAWAL FERTILIZER
+"""
+    a1 = parse_invoice_pdf_pages([agrawal], "agrawal.jpg", "09BADPG1416J1ZY").vouchers[0]
+    assert not a1.errors
+    assert a1.voucher_type == "Purchase"
+    assert a1.reference == "841/AF/G"
+    assert a1.date == date(2026, 11, 28)
+    assert a1.seller_name == "AGRAWAL FERTILIZERS"
+    assert a1.seller_gstin == "09AACHP1748N1ZP"
+    assert a1.buyer_name == "Goswami Khad Bhandar"
+    assert a1.buyer_gstin == "09BADPG1416J1ZY"
+    assert a1.invoice_total == Decimal("133000.00")
+    assert len(a1.inventory) == 1
+    assert (a1.inventory[0].stock_item, a1.inventory[0].hsn_code, a1.inventory[0].quantity, a1.inventory[0].unit, a1.inventory[0].amount) == (
+        "DAP NFL", "31053000", Decimal("100.00"), "BAG", Decimal("126666.70")
+    )
+    assert [(line.ledger, line.amount, line.is_debit) for line in a1.lines if not line.is_party] == [
+        ("Purchase Account", Decimal("126666.70"), True),
+        ("Input CGST", Decimal("3166.67"), True),
+        ("Input SGST", Decimal("3166.67"), True),
+        ("Round Off", Decimal("0.04"), False),
+    ]
+
+    agrawal_real_ocr = """TAX INVOICE          (DUPLICATE FOR TRANSPORTER)             e-invoice
+AGRAWAL FERTILIZERS                                     invoice No       o-Way Bill No. [Dated
+3rd Floor, a Landmark, Bank Road                  B41/AFIG       431803667761 | 28-Nov-26
+Gorakhpul                                      Dellvary Note
+GSTIN/UIN: 09AACHP1748N1ZP
+ar lon, es)            Reference No. & Date.      Other References |
+Potrero Khad Bhandar                                                                                                                                       |
+adarkhas Mahadeva Bazar, Khajni Gorakhpur-273211 5                                                               1
+GSTINUIN  : 09BADPG1416J12Y odie dia
+State Name      : Uttar Pradesh, Code : 09                                                          —1
+veld             CEI
+Goswami Khad Bhandar
+Bhadarkhas Mahadeva Bazar, Khajni Gorakhpur-273211 Motor Vehicle No
+GSTIN/UIN      : 09BADPG1416J1ZY                                  UP15CT1332           |
+State Name        : Uttar Pradesh, Code : 09             Terms of Delivery                                                  |
+Description of Goods                       HSN/SAC | Quantity         Rate            Rate        per         Amount
+DAPNFL [31053000 |100.00 BAG| 1.330.000] 1,266.667          1,26,666.700
+2                   cGST|                                                              3,166.668
+SGST                                                                 3,166.668
+Less:                                           Roudoff                                                                                                (-)0.036
+Tw  [mwee[__ | | [e100
+Amount Chargeable (in words)                                                                                     E 8 OE
+INR One Lakh Thirty Three Thousand Only
+"""
+    a1_real = parse_invoice_pdf_pages([agrawal_real_ocr], "agrawal_ocr.jpeg", "09BADPG1416J1ZY").vouchers[0]
+    assert not a1_real.errors
+    assert (a1_real.reference, a1_real.date, a1_real.seller_name, a1_real.buyer_name) == (
+        "B41/AFIG", date(2026, 11, 28), "AGRAWAL FERTILIZERS", "Goswami Khad Bhandar",
+    )
+    assert (a1_real.seller_gstin, a1_real.buyer_gstin, a1_real.invoice_total) == (
+        "09AACHP1748N1ZP", "09BADPG1416J1ZY", Decimal("133000.00"),
+    )
+    assert a1_real.inventory[0].stock_item == "DAPNFL" and a1_real.inventory[0].amount == Decimal("126666.70")
+    assert [(line.ledger, line.amount, line.is_debit) for line in a1_real.lines if not line.is_party] == [
+        ("Purchase Account", Decimal("126666.70"), True),
+        ("Input CGST", Decimal("3166.67"), True),
+        ("Input SGST", Decimal("3166.67"), True),
+        ("Round Off", Decimal("0.04"), False),
+    ]
+
+
+def test_gstr_2b_csv_with_instructions_summary_and_rcm_rows_is_supported():
+    from app.domains.documents.parsers import parse_sheet
+
+    readme_rows = "\n".join(f"B2B,Desc,Field{i},Instruction {i}" for i in range(120))
+    csv_text = (
+        "Goods and Services Tax  - GSTR-2B,,,\n"
+        "Tax Period,,November,\n"
+        "GSTR-2B Data Entry Instructions,,,\n"
+        "Worksheet Name,GSTR-2B Table Reference,Field Name,Instructions\n"
+        f"{readme_rows}\n"
+        "FORM SUMMARY - ITC Available,,,,,,,\n"
+        "I,All other ITC,4(A)(5),31053.97,0,0,0,Note\n"
+        "FORM SUMMARY - ITC Rejected,,,,,,,\n"
+        ",ISD - Credit notes (Amendment),NA,0,0,0,0,\n"
+        "Goods and Services Tax  - GSTR-2B,,,,,,,,,,,,,,,,,,,,\n"
+        ",,,,,,,,,,,,,,,,,,,,\n"
+        "Taxable inward supplies received from registered persons,,,,,,,,,,,,,,,,,,,,\n"
+        "GSTIN of supplier,Trade/Legal name,Invoice Details,,,,Place of supply,Supply Attract Reverse Charge,Taxable Value (₹),Tax Amount,,,,GSTR-1/1A/IFF/GSTR-5 Period,GSTR-1/1A/IFF/GSTR-5 Filing Date,ITC Availability,Reason,Applicable % of Tax Rate,Source,IRN,IRN Date\n"
+        ",,Invoice number,Invoice type,Invoice Date,Invoice Value(₹),,,,Integrated Tax(₹),Central Tax(₹),State/UT Tax(₹),Cess(₹),,,,,,,,\n"
+        "18BKUPB8914K1ZJ,MAA DURGA ROADLINES,1322,Regular,15/10/2026,6400,Manipur,Yes,6400,320,0,0,0,Oct'26,20/11/2026,Yes,,100%,,,\n"
+        "18AAUFG4367L1ZK,GEEBEE FOAM INDUSTRIES,GFI/26-27/2557,Regular,27/11/2026,203576,Manipur,No,172522.09,31053.97,0,0,0,Nov'26,09/12/2026,Yes,,100%,E-Invoice,abc,27/11/2026\n"
+        ",,,,,,,,,,,,,,,,,,,,\n"
+        ",,,,,253031,,,221977.09,33526.72,,,,,,,,,,,\n"
+        ",,,,,,,,22197.709000000003,,,,,,,,,,,,\n"
+        "Goods and Services Tax  - GSTR-2B,,,,,,,,,,,,,,,,,,\n"
+        "ITC Rejected for taxable inward supplies received from registered persons,,,,,,,,,,,,,,,,,,\n"
+        "GSTIN of supplier,Trade/Legal name,Invoice Details,,,,Place of supply,Taxable Value (₹),Tax Amount,,,,Remarks,GSTR-1/1A/IFF/GSTR-5 Period,GSTR-1/1A/IFF/GSTR-5 Filing Date,Applicable % of Tax Rate,Source,IRN,IRN Date\n"
+        ",,Invoice number,Invoice type,Invoice Date,Invoice Value(₹),,,Integrated Tax(₹),Central Tax(₹),State/UT Tax(₹),Cess(₹),,,,,,,\n"
+        "18BADREJ1234A1Z5,REJECTED PARTY,REJ-1,Regular,15/10/2026,1180,Manipur,1000,180,0,0,0,Rejected,,,,,\n"
+    )
+    parsed = parse_sheet(csv_text.encode("utf-8"), "GSTR-2B.csv", None, "2b", import_gst_return=True)
+    assert [(v.reference, v.errors) for v in parsed.vouchers] == [("1322", []), ("GFI/26-27/2557", [])]
+    rcm, b2b = parsed.vouchers
+    assert (rcm.reference, rcm.party, rcm.date, rcm.invoice_total) == ("1322", "MAA DURGA ROADLINES", date(2026, 10, 15), Decimal("6400.00"))
+    assert [(l.ledger, l.amount, l.is_debit) for l in rcm.lines] == [
+        ("Purchase Account", Decimal("6400.00"), True),
+        ("MAA DURGA ROADLINES", Decimal("6400.00"), False),
+    ]
+    assert (b2b.reference, b2b.party, b2b.date, b2b.invoice_total) == ("GFI/26-27/2557", "GEEBEE FOAM INDUSTRIES", date(2026, 11, 27), Decimal("203576.00"))
+    assert [(l.ledger, l.amount, l.is_debit) for l in b2b.lines] == [
+        ("Purchase Account", Decimal("172522.09"), True),
+        ("Input IGST", Decimal("31053.97"), True),
+        ("Round Off", Decimal("0.06"), False),
+        ("GEEBEE FOAM INDUSTRIES", Decimal("203576.00"), False),
+    ]
+    assert any("Reverse-charge (RCM)" in w for w in parsed.warnings)
+    assert any("Non-invoice GST sections were skipped" in w for w in parsed.warnings)
+
+
 def test_pdf_invoice_parser_requires_direction_when_company_gstin_does_not_match():
     from app.domains.documents.parsers import parse_invoice_pdf_pages
 

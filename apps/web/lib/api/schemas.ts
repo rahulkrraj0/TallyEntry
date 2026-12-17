@@ -224,6 +224,27 @@ export const importTemplateReviewSchema = z.object({
   review_note: z.string().nullable(),
 });
 
+export const unsupportedFileSchema = z.object({
+  id: z.string().uuid(),
+  source: z.string(),
+  organization_id: z.string().uuid(),
+  organization_name: z.string().nullable(),
+  company_id: z.string().uuid().nullable(),
+  company_name: z.string().nullable(),
+  reported_by: z.string(),
+  filename: z.string(),
+  content_type: z.string(),
+  size_bytes: z.number(),
+  sha256: z.string(),
+  error_message: z.string(),
+  status: z.string(),
+  occurrences: z.number(),
+  created_at: z.string(),
+  last_seen_at: z.string(),
+  resolved_at: z.string().nullable(),
+  resolved_by: z.string().nullable(),
+});
+
 export const messageSchema = z.object({ message: z.string() });
 
 /** POST /auth/login: a finished session, or a token for the second step when two-factor is on. */

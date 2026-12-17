@@ -11,7 +11,7 @@ import { useSaveOcrPages, type DocumentRecord } from "./api";
 const TESSERACT_SCRIPT = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
 const PDFJS_SCRIPT = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
 const PDFJS_WORKER = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
-const IMAGE_EXTENSIONS = /\.(png|jpe?g)$/i;
+const IMAGE_EXTENSIONS = /\.(png|jpe?g|webp)$/i;
 
 type PdfPage = {
   getViewport: (options: { scale: number }) => { width: number; height: number };
@@ -71,6 +71,54 @@ function loadScript(src: string): Promise<void> {
   });
 }
 
+function enhanceContrastForOcr(canvas: HTMLCanvasElement): void {
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  const { width, height } = canvas;
+  const imageData = context.getImageData(0, 0, width, height);
+  const data = imageData.data;
+  const block = 32;
+  const gw = Math.max(1, Math.ceil(width / block));
+  const gh = Math.max(1, Math.ceil(height / block));
+  const grid = new Float32Array(gw * gh);
+  const lum = new Float32Array(width * height);
+
+  for (let y = 0; y < height; y += 1) {
+    const gy = (y / block) | 0;
+    for (let x = 0; x < width; x += 1) {
+      const idx = y * width + x;
+      const p = idx * 4;
+      const r = data[p] ?? 255;
+      const g = data[p + 1] ?? 255;
+      const b = data[p + 2] ?? 255;
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      lum[idx] = l;
+      const gIdx = gy * gw + ((x / block) | 0);
+      if (l > (grid[gIdx] ?? 0)) grid[gIdx] = l;
+    }
+  }
+
+  for (let y = 0; y < height; y += 1) {
+    const gy = (y / block) | 0;
+    for (let x = 0; x < width; x += 1) {
+      const idx = y * width + x;
+      const gx = (x / block) | 0;
+      let bg = grid[gy * gw + gx] ?? 255;
+      if (gx > 0) bg = Math.max(bg, grid[gy * gw + gx - 1] ?? 0);
+      if (gx + 1 < gw) bg = Math.max(bg, grid[gy * gw + gx + 1] ?? 0);
+      if (gy > 0) bg = Math.max(bg, grid[(gy - 1) * gw + gx] ?? 0);
+      if (gy + 1 < gh) bg = Math.max(bg, grid[(gy + 1) * gw + gx] ?? 0);
+      const ratio = (lum[idx] ?? 255) / Math.max(60, bg);
+      const stretched = ratio >= 0.93 ? 255 : ratio <= 0.35 ? 0 : Math.round(((ratio - 0.35) / 0.58) * 255);
+      const p = idx * 4;
+      data[p] = stretched;
+      data[p + 1] = stretched;
+      data[p + 2] = stretched;
+    }
+  }
+  context.putImageData(imageData, 0, 0);
+}
+
 async function renderPdfPage(pdf: PdfDocument, pageNumber: number): Promise<HTMLCanvasElement> {
   const page = await pdf.getPage(pageNumber);
   const base = page.getViewport({ scale: 1 });
@@ -87,14 +135,20 @@ async function renderPdfPage(pdf: PdfDocument, pageNumber: number): Promise<HTML
 
 async function renderImage(bytes: ArrayBuffer): Promise<HTMLCanvasElement> {
   const image = await createImageBitmap(new Blob([bytes]));
-  const scale = Math.min(3, 2400 / Math.max(image.width, image.height));
+  const scale = Math.min(4, 3200 / Math.max(image.width, image.height));
+  const pad = 24;
+  const drawWidth = Math.max(1, Math.round(image.width * scale));
+  const drawHeight = Math.max(1, Math.round(image.height * scale));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(image.width * scale));
-  canvas.height = Math.max(1, Math.round(image.height * scale));
+  canvas.width = drawWidth + pad * 2;
+  canvas.height = drawHeight + pad * 2;
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Could not prepare the image for OCR.");
-  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  context.fillStyle = "#ffffff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, pad, pad, drawWidth, drawHeight);
   image.close();
+  enhanceContrastForOcr(canvas);
   return canvas;
 }
 

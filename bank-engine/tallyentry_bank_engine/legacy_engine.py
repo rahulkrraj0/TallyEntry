@@ -494,6 +494,29 @@ BANK_CONFIGS = {
             "Date", "Description", "Branch", "Name", "Balance", "Remarks",
         },
     },
+    "UPGB": {
+        "label": "Uttar Pradesh Gramin Bank",
+        "default_ledger": "Uttar Pradesh Gramin Bank",
+        "date_patterns": [
+            (re.compile(r"^\d{2}-\d{2}-\d{4}$"), "%d-%m-%Y"),
+        ],
+        "col_boundaries": [
+            ("Date",        0,  110),
+            ("Narration", 200,  550),
+            ("Withdrawal",550,  680),
+            ("Deposit",   680,  800),
+            ("Closing",   800,  950),
+        ],
+        "header_y_min": 0,
+        "summary_keywords": {
+            "Closing Balance", "Total Credit", "Total Debit", "Order by GL",
+            "Page Total Credit", "Page Total Debit",
+        },
+        "header_texts": {
+            "GL.", "Date", "Value", "Instrmnt", "Particulars",
+            "Transaction", "Debit", "Credit", "Balance", "Entry", "Verified",
+        },
+    },
 }
 
 
@@ -1811,6 +1834,118 @@ def _extract_bob(pdf_path, progress_callback=None, pdf_password=None):
             opening_balance = first["Closing_Balance"] - first["Deposit"]
         else:
             opening_balance = first["Closing_Balance"] + first["Withdrawal"]
+
+    return all_transactions, opening_balance
+
+
+def _extract_upgb(pdf_path, progress_callback=None, pdf_password=None):
+    """Specialized parser for Uttar Pradesh Gramin Bank (Finacle REP31 Customer Account Ledger Report)."""
+    import pdfplumber
+
+    row_re = re.compile(
+        r"^\s*(?P<gl_date>\d{2}-\d{2}-\d{4})\s+(?P<val_date>\d{2}-\d{2}-\d{4})\s+"
+        r"(?P<rest>.+?)\s+(?P<amount>[\d,]+\.\d{2})\s+"
+        r"(?P<balance>[\d,]+\.\d{2})(?P<bal_side>Cr|Dr)(?:\s+[A-Za-z0-9]+){0,3}\s*$",
+        re.IGNORECASE,
+    )
+    ob_re = re.compile(r"\bOpening\s+Balance\s*:\s*([\d,]+\.\d{2})\s*(Cr|Dr)?", re.IGNORECASE)
+    skip_re = re.compile(
+        r"^(?:-+|Order\s+by\s+GL|GL\.\s+Value|Date\s+Date|Date\s+Limits|"
+        r"Customer\s+Account|Service\s+OutLet|Account\s+No|Gl\s+Sub\s+Head|"
+        r"Opening\s+Balance|B/F\s+Balance|Peg\s+Review|Page\s+Total|"
+        r"Closing\s+Balance|Total\s+Credit|Total\s+Debit|Signature|"
+        r"Transaction\s+Details|https?://|\*+)",
+        re.IGNORECASE,
+    )
+
+    if progress_callback:
+        progress_callback("Reading Uttar Pradesh Gramin Bank statement...")
+
+    open_kwargs = {"password": pdf_password} if pdf_password else {}
+    raw_rows = []
+    opening_balance = None
+
+    with pdfplumber.open(str(pdf_path), **open_kwargs) as pdf:
+        for page_num, page in enumerate(pdf.pages):
+            if progress_callback:
+                progress_callback(f"Extracting page {page_num + 1}/{len(pdf.pages)}...")
+            text = page.extract_text() or ""
+            if not text.strip():
+                continue
+            for raw_line in text.splitlines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if opening_balance is None:
+                    ob_match = ob_re.search(line)
+                    if ob_match:
+                        ob_val = parse_amount(ob_match.group(1))
+                        opening_balance = -ob_val if (ob_match.group(2) or "").upper() == "DR" else ob_val
+                        continue
+                m = row_re.match(line)
+                if m:
+                    rest = m.group("rest").strip()
+                    chq_ref = ""
+                    inst_match = re.match(r"^(\d{4,12})\s+(.+)$", rest)
+                    if inst_match:
+                        chq_ref = inst_match.group(1)
+                        rest = inst_match.group(2).strip()
+                    bal_val = parse_amount(m.group("balance"))
+                    if m.group("bal_side").upper() == "DR":
+                        bal_val = -bal_val
+                    raw_rows.append({
+                        "Date": m.group("gl_date"),
+                        "Narration": re.sub(r"\s+", " ", rest).strip(),
+                        "Chq_Ref": chq_ref,
+                        "Amount": parse_amount(m.group("amount")),
+                        "Closing_Balance": bal_val,
+                    })
+                elif raw_rows and not skip_re.match(line) and not re.match(r"^\d{2}-\d{2}-\d{4}\b", line):
+                    # Ignore page-1 header timestamp lines before the ledger table.
+                    if not re.search(r"\b(?:UTTAR\s+PRADESH\s+GRAMIN\s+BANK|REP31|Report\s+To|SolId|Set\s+Id|Period\s*:|Limit\s+Details|Acct\s+Range)\b", line, re.IGNORECASE):
+                        cleaned_cont = re.sub(r"\s+", " ", line).strip()
+                        raw_rows[-1]["Narration"] = f"{raw_rows[-1]['Narration']} {cleaned_cont}".strip()
+
+    all_transactions = []
+    prev_bal = opening_balance
+    for idx, row in enumerate(raw_rows):
+        amt = row["Amount"]
+        curr_bal = row["Closing_Balance"]
+        withdrawal = 0.0
+        deposit = 0.0
+        if amt > 0:
+            if prev_bal is not None:
+                if abs((prev_bal + amt) - curr_bal) <= 0.05:
+                    deposit = amt
+                elif abs((prev_bal - amt) - curr_bal) <= 0.05:
+                    withdrawal = amt
+                elif curr_bal < prev_bal:
+                    withdrawal = amt
+                else:
+                    deposit = amt
+            elif idx + 1 < len(raw_rows):
+                narr_u = row["Narration"].upper()
+                if any(k in narr_u for k in ("BY CASH", "CR", "CREDIT", "DEPOSIT", "REFUND", "INTEREST")):
+                    deposit = amt
+                else:
+                    withdrawal = amt
+            else:
+                deposit = amt
+        prev_bal = curr_bal
+        all_transactions.append({
+            "Date": row["Date"],
+            "Narration": row["Narration"],
+            "Chq_Ref": row["Chq_Ref"],
+            "Withdrawal": withdrawal,
+            "Deposit": deposit,
+            "Closing_Balance": curr_bal,
+        })
+
+    if opening_balance is None and all_transactions:
+        first = all_transactions[0]
+        opening_balance = first["Closing_Balance"] - first["Deposit"] + first["Withdrawal"]
+    elif opening_balance is None:
+        opening_balance = 0.0
 
     return all_transactions, opening_balance
 
@@ -3963,6 +4098,7 @@ def detect_bank_from_pdf(file_path, pdf_password=None):
         # so ICICI must be checked BEFORE HDFC/SBI/AXIS/etc.)
         (["FEDERAL BANK", "FDRL0", "FEDERAL BANK LTD"], "FEDERAL"),
         (["BANDHAN BANK", "BDBL0", "BANDHAN"], "BANDHAN"),
+        (["UTTAR PRADESH GRAMIN BANK", "UP GRAMIN BANK", "BARODARRB"], "UPGB"),
         (["BANK OF BARODA", "BARB0", "BOB WORLD", "BOB INTERNET"], "BOB"),
         (["PUNJAB NATIONAL BANK", "PUNB0"], "PNB"),
         (["INDIAN BANK", "IDIB0", "ALLAHABAD"], "INDIAN"),
@@ -4176,6 +4312,11 @@ def extract_transactions(file_path, bank_config, progress_callback=None, pdf_pas
     elif bank_key == "BOB" and file_info["is_pdf"]:
         # Bank of Baroda has a unique format — use dedicated parser
         all_transactions, opening_balance = _extract_bob(file_path, progress_callback, pdf_password)
+
+    elif bank_key == "UPGB" and file_info["is_pdf"] and not file_info.get("is_scanned"):
+        all_transactions, opening_balance = _extract_upgb(file_path, progress_callback, pdf_password)
+        if not all_transactions:
+            raise ValueError("Uttar Pradesh Gramin Bank parser found 0 transactions.")
 
     elif bank_key == "HDFC" and file_info["is_pdf"]:
         # HDFC has single-space-delimited columns where the Chq./Ref.No.

@@ -12,4 +12,5 @@ export const queryKeys = {
   vouchers: (companyId: string) => ["companies", companyId, "vouchers"] as const,
   voucherDetail: (companyId: string, guid: string) => ["companies", companyId, "vouchers", guid] as const,
   bankStatementBanks: ["bank-statement-banks"] as const,
+  adminUnsupportedFiles: (status: string) => ["platform-admin", "unsupported-files", status] as const,
 };

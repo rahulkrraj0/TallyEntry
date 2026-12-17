@@ -55,6 +55,7 @@ services:
       TALLYENTRY_SMTP_FROM: "${SMTP_FROM:-TallyEntry <no-reply@example.com>}"
       TALLYENTRY_SMTP_STARTTLS: "${SMTP_STARTTLS:-true}"
       TALLYENTRY_DOCUMENTS_DIR: /data/documents
+      TALLYENTRY_UNSUPPORTED_FILES_DIR: /data/documents/unsupported
       # Bank engine lives in ./bank-engine and is mounted below; this makes `import tallyentry_bank_engine` work.
       PYTHONPATH: /srv/bank-engine
     volumes:

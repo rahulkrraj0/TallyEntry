@@ -23,6 +23,7 @@ from app.domains.companies.models import TallyCompany
 from app.domains.jobs.models import SyncJob
 from app.domains.jobs.service import run_command_job
 from app.domains.shared.reads import base_payload, fetch_masters
+from app.domains.unsupported_files import service as unsupported_files_service
 from app.domains.vouchers.service import FAMILIES
 from app.websocket.protocol import ACTION_VOUCHER_CREATE
 
@@ -237,7 +238,7 @@ def _is_pdf_name(kind: str, filename: str) -> bool:
 
 
 def _is_invoice_image_name(kind: str, filename: str) -> bool:
-    return kind == "invoice" and Path(filename).suffix.casefold() in {".png", ".jpg", ".jpeg"}
+    return kind == "invoice" and Path(filename).suffix.casefold() in {".png", ".jpg", ".jpeg", ".webp"}
 
 
 def _is_ocr_import(doc: Document) -> bool:
@@ -568,6 +569,50 @@ async def _target_context(ctx: CompanyContext, target_company_id: uuid.UUID | No
     return CompanyContext(user=ctx.user, company=target, connector_id=ctx.connector_id, session=ctx.session)
 
 
+_OCR_PENDING_DETAIL = "Run page-by-page OCR and review the recognized text before importing this invoice image."
+
+
+async def _record_unsupported_document(ctx: CompanyContext, doc: Document, error_message: str) -> None:
+    source = (
+        "invoice"
+        if (_is_pdf_import(doc) or _is_invoice_image(doc) or _is_invoice_spreadsheet(doc) or doc.kind == "invoice")
+        else "document_import"
+    )
+    try:
+        await unsupported_files_service.record_from_path(
+            source=source,
+            organization_id=doc.organization_id,
+            company_id=doc.company_id,
+            reported_by=str(ctx.user.user_id),
+            filename=doc.filename,
+            source_path=file_path(doc),
+            error_message=error_message,
+            content_type=doc.content_type,
+        )
+    except Exception:
+        logger.warning("Failed to record unsupported document %s", doc.id, exc_info=True)
+
+
+async def _parse_or_record(
+    ctx: CompanyContext,
+    doc: Document,
+    voucher_type: str | None,
+    sales_party_ledger: str | None = None,
+    target_company_gstin: str | None = None,
+    template: ImportTemplate | None = None,
+) -> parsers.Parsed:
+    try:
+        parsed = _parse(doc, voucher_type, sales_party_ledger, target_company_gstin, template)
+    except (DocumentError, HTTPException) as exc:
+        detail = str(getattr(exc, "detail", "") or exc)
+        if detail != _OCR_PENDING_DETAIL:
+            await _record_unsupported_document(ctx, doc, detail)
+        raise
+    if not parsed.vouchers:
+        await _record_unsupported_document(ctx, doc, "No vouchers could be parsed from this document.")
+    return parsed
+
+
 async def preview_import(
     ctx: CompanyContext,
     doc_id: uuid.UUID,
@@ -582,7 +627,7 @@ async def preview_import(
     doc = await get_document(ctx, doc_id)
     template = await get_template(ctx.session, ctx, template_id, "invoice") if template_id else None
     target_ctx = await _target_context(ctx, target_company_id) if (_is_ocr_import(doc) or check_tally) else ctx
-    parsed = _parse(doc, voucher_type, sales_party_ledger, target_ctx.company.gstin, template)
+    parsed = await _parse_or_record(ctx, doc, voucher_type, sales_party_ledger, target_ctx.company.gstin, template)
     _apply_voucher_edits(parsed.vouchers, voucher_edits)
     sources = _source_companies(parsed.vouchers)
     vouchers_to_show = _for_source(parsed.vouchers, source_company_gstin)
@@ -624,7 +669,7 @@ async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPost
     doc = await get_document(ctx, doc_id)
     template = await get_template(ctx.session, ctx, body.template_id, "invoice") if body.template_id else None
     target_ctx = await _target_context(ctx, body.target_company_id)
-    parsed = _parse(doc, body.voucher_type, body.sales_party_ledger, target_ctx.company.gstin, template)
+    parsed = await _parse_or_record(ctx, doc, body.voucher_type, body.sales_party_ledger, target_ctx.company.gstin, template)
     _apply_voucher_edits(parsed.vouchers, body.vouchers)
     sources = _source_companies(parsed.vouchers)
     if sources and not body.source_company_gstin:

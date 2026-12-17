@@ -28,12 +28,13 @@ class KindRule:
     magic: dict[str, tuple[bytes, ...]]  # extension -> accepted leading bytes (empty tuple = text file, no NUL bytes allowed)
 
 
-_IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+_IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 _MAGIC = {
     ".pdf": (b"%PDF",),
     ".png": (b"\x89PNG",),
     ".jpg": (b"\xff\xd8\xff",),
     ".jpeg": (b"\xff\xd8\xff",),
+    ".webp": (b"RIFF",),
     ".xlsx": (b"PK\x03\x04",),
     ".xls": (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", b"PK\x03\x04", b"<html", b"<!doctype html"),
     ".csv": (),
@@ -63,7 +64,7 @@ RULES: dict[str, KindRule] = {
 }
 INFER = {
     ".pdf": "pdf", ".xml": "xml", ".xlsx": "excel", ".xls": "excel", ".csv": "excel",
-    ".png": "invoice", ".jpg": "invoice", ".jpeg": "invoice",
+    ".png": "invoice", ".jpg": "invoice", ".jpeg": "invoice", ".webp": "invoice",
 }
 UPLOAD_KINDS = tuple(RULES)
 
@@ -136,6 +137,8 @@ async def save_upload(upload: UploadFile, kind: str | None) -> Stored:
         signatures = rule.magic[ext]
         if signatures and not any(head.startswith(sig) for sig in signatures):
             raise DocumentError(415, f"The file content does not look like a {ext} file.")
+        if ext == ".webp" and head[8:12] != b"WEBP":
+            raise DocumentError(415, "The file content does not look like a .webp file.")
         if not signatures and not _looks_like_text(head, ext):
             raise DocumentError(415, f"The file content does not look like a {ext} file.")
     except BaseException:

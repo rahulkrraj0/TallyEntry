@@ -8,6 +8,7 @@ const SECTIONS: Record<string, PlatformAdminSection | undefined> = {
   organizations: "organizations",
   payments: "payments",
   "import-reviews": "import-reviews",
+  "unsupported-files": "unsupported-files",
   referrals: "referrals",
   audit: "audit",
   database: "database",

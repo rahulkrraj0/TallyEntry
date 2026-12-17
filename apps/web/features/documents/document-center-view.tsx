@@ -192,12 +192,12 @@ function isPdfImport(document: DocumentRecord): boolean {
 }
 
 function isOcrInvoiceImport(document: DocumentRecord): boolean {
-  return document.kind === "invoice" && /\.(png|jpe?g)$/i.test(document.filename) ||
+  return document.kind === "invoice" && /\.(png|jpe?g|webp)$/i.test(document.filename) ||
     isPdfImport(document) && document.ocr_required !== false;
 }
 
 function isInvoiceDocumentImport(document: DocumentRecord): boolean {
-  return isPdfImport(document) || document.kind === "invoice" && /\.(png|jpe?g)$/i.test(document.filename);
+  return isPdfImport(document) || document.kind === "invoice" && /\.(png|jpe?g|webp)$/i.test(document.filename);
 }
 
 function isInvoiceSpreadsheetImport(document: DocumentRecord): boolean {
@@ -325,7 +325,7 @@ export function VoucherImportSection({
   const [selectedDocument, setSelectedDocument] = useState<DocumentRecord | null>(null);
   const pdfVoucherType = voucherType === "sales" ? "Sales" : voucherType === "purchase" ? "Purchase" : undefined;
   const acceptsInvoicePdf = pdfVoucherType !== undefined;
-  const acceptedFiles = acceptsInvoicePdf ? ".xlsx,.pdf" : ".xlsx";
+  const acceptedFiles = acceptsInvoicePdf ? ".xlsx,.pdf,.png,.jpg,.jpeg,.webp" : ".xlsx";
 
   return (
     <div className="space-y-4">
@@ -335,7 +335,7 @@ export function VoucherImportSection({
         extension={acceptsInvoicePdf ? undefined : "xlsx"}
         fileAccept={acceptedFiles}
         path="/documents/excel-import"
-        title={`Upload ${title.toLowerCase()} from ${acceptsInvoicePdf ? "Excel or PDF" : "Excel"}`}
+        title={`Upload ${title.toLowerCase()} from ${acceptsInvoicePdf ? "Excel, PDF, or image" : "Excel"}`}
         voucherType={voucherType}
         pdfVoucherType={pdfVoucherType}
         compact={compact}
@@ -396,8 +396,8 @@ function UploadForm({
           : kind === "excel"
             ? ".xlsx,.xls,.csv"
           : kind === "invoice"
-            ? ".pdf,.png,.jpg,.jpeg,.xlsx,.xls"
-            : ".pdf,.png,.jpg,.jpeg,.xml,.xlsx,.csv");
+            ? ".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xls,.csv"
+            : ".pdf,.png,.jpg,.jpeg,.webp,.xml,.xlsx,.csv");
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -450,7 +450,7 @@ function UploadForm({
         ) : (
           <p className="text-xs text-muted-foreground">
             {fileAccept?.includes(".pdf")
-              ? "Upload Excel vouchers or invoice PDFs; scanned pages are read automatically. Files are deleted after 24 hours."
+              ? "Upload Excel vouchers or invoice PDFs/images; scanned pages are read automatically. Files are deleted after 24 hours."
               : "Upload and review vouchers from Excel. Files are deleted after 24 hours."}
           </p>
         )}
@@ -769,7 +769,7 @@ function ImportPreviewPanel({
   const [editingVouchers, setEditingVouchers] = useState<Record<number, boolean>>({});
   const isEditingAnyVoucher = Object.values(editingVouchers).some(Boolean);
   const templates = useImportTemplates(companyId, "invoice");
-  const fileFormat = /\.(pdf|png|jpe?g)$/i.test(document.filename) ? "pdf" : "spreadsheet";
+  const fileFormat = /\.(pdf|png|jpe?g|webp)$/i.test(document.filename) ? "pdf" : "spreadsheet";
   const matchingTemplates = useMemo(
     () => templates.data?.filter((template) => template.file_format === fileFormat) ?? [],
     [templates.data, fileFormat],

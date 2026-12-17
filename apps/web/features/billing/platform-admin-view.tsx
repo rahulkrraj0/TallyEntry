@@ -20,11 +20,15 @@ import {
   useAdminDatabaseRestore,
   useAdminImportTemplateReviews,
   useAdminOverview,
+  useAdminUnsupportedFiles,
+  useDeleteUnsupportedFile,
+  useDownloadUnsupportedFile,
   useGrantSubscription,
   useMarkRewardPaid,
   useReviewPayment,
   useReviewImportTemplate,
   useSetUserActive,
+  useUpdateUnsupportedFileStatus,
 } from "./api";
 
 export type PlatformAdminSection =
@@ -32,6 +36,7 @@ export type PlatformAdminSection =
   | "organizations"
   | "payments"
   | "import-reviews"
+  | "unsupported-files"
   | "referrals"
   | "audit"
   | "database";
@@ -40,6 +45,7 @@ const ADMIN_SECTIONS: Array<{ key: Exclude<PlatformAdminSection, "overview">; ti
   { key: "organizations", title: "Organizations & users", description: "Review trials, organizations, user access, and subscriptions.", href: "/platform-admin/organizations" },
   { key: "payments", title: "Payment review", description: "Manually review submitted payment references.", href: "/platform-admin/payments" },
   { key: "import-reviews", title: "Format reviews", description: "Review custom import formats submitted for administrator review.", href: "/platform-admin/import-reviews" },
+  { key: "unsupported-files", title: "Unsupported files", description: "Download user-uploaded invoices, documents, and bank statements that failed parsing.", href: "/platform-admin/unsupported-files" },
   { key: "referrals", title: "Referrals & payouts", description: "Review referral rewards and payout details.", href: "/platform-admin/referrals" },
   { key: "audit", title: "Admin audit log", description: "Inspect recorded platform administrator actions.", href: "/platform-admin/audit" },
   { key: "database", title: "Database backup", description: "Export or restore PostgreSQL data without document records or files.", href: "/platform-admin/database" },
@@ -47,6 +53,12 @@ const ADMIN_SECTIONS: Array<{ key: Exclude<PlatformAdminSection, "overview">; ti
 
 function date(value: string | null): string {
   return value ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(value)) : "—";
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function PlatformAdminView({ section = "overview" }: { section?: PlatformAdminSection }) {
@@ -57,6 +69,11 @@ export function PlatformAdminView({ section = "overview" }: { section?: Platform
   const [auditPage, setAuditPage] = useState(0);
   const audit = useAdminAudit(isAdmin && section === "audit", auditPage);
   const templateReviews = useAdminImportTemplateReviews(isAdmin && section === "import-reviews");
+  const [unsupportedStatus, setUnsupportedStatus] = useState<"open" | "resolved" | "all">("open");
+  const unsupportedFiles = useAdminUnsupportedFiles(isAdmin && section === "unsupported-files", unsupportedStatus);
+  const downloadUnsupportedFile = useDownloadUnsupportedFile();
+  const updateUnsupportedFileStatus = useUpdateUnsupportedFileStatus();
+  const deleteUnsupportedFile = useDeleteUnsupportedFile();
   const databaseBackup = useAdminDatabaseBackup();
   const databaseRestore = useAdminDatabaseRestore();
   const review = useReviewPayment();
@@ -301,6 +318,105 @@ export function PlatformAdminView({ section = "overview" }: { section?: Platform
                 ))}
               </ul>
             ) : <p className="text-sm text-muted-foreground">No custom formats are awaiting review.</p>}
+          </CardContent>
+        </Card>
+        ) : null}
+        {section === "unsupported-files" ? (
+        <Card>
+          <CardHeader className="flex flex-wrap items-start justify-between gap-3 sm:flex-row">
+            <div>
+              <CardTitle>Unsupported uploaded files ({unsupportedFiles.data?.length ?? 0})</CardTitle>
+              <CardDescription>
+                Original files saved when an uploaded invoice, document, or bank statement could not be parsed. Download them to add parser support.
+              </CardDescription>
+            </div>
+            <div className="flex gap-2">
+              {(["open", "resolved", "all"] as const).map((statusOption) => (
+                <Button
+                  key={statusOption}
+                  size="sm"
+                  variant={unsupportedStatus === statusOption ? "default" : "outline"}
+                  onClick={() => setUnsupportedStatus(statusOption)}
+                >
+                  {statusOption === "open" ? "Open" : statusOption === "resolved" ? "Resolved" : "All"}
+                </Button>
+              ))}
+            </div>
+          </CardHeader>
+          <CardContent>
+            {unsupportedFiles.isError ? <FormError error={unsupportedFiles.error} /> : null}
+            {downloadUnsupportedFile.isError ? <FormError error={downloadUnsupportedFile.error} /> : null}
+            {updateUnsupportedFileStatus.isError ? <FormError error={updateUnsupportedFileStatus.error} /> : null}
+            {deleteUnsupportedFile.isError ? <FormError error={deleteUnsupportedFile.error} /> : null}
+            {unsupportedFiles.isPending ? (
+              <Skeleton className="h-24" />
+            ) : unsupportedFiles.data?.length ? (
+              <ul className="divide-y">
+                {unsupportedFiles.data.map((item) => {
+                  const busy = updateUnsupportedFileStatus.isPending || deleteUnsupportedFile.isPending;
+                  return (
+                    <li key={item.id} className="space-y-2 py-4 first:pt-0 last:pb-0">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1 text-sm">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="break-all font-medium">{item.filename}</span>
+                            <Badge variant="neutral">{item.source.replace("_", " ")}</Badge>
+                            <Badge variant={item.status === "resolved" ? "success" : "warning"}>
+                              {item.status}
+                            </Badge>
+                            <Badge variant="neutral">{item.occurrences} {item.occurrences === 1 ? "attempt" : "attempts"}</Badge>
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {item.organization_name ?? item.organization_id}
+                            {item.company_name ? ` / ${item.company_name}` : ""}
+                            {" · "}reported by {item.reported_by}
+                            {" · "}{formatBytes(item.size_bytes)}
+                            {" · "}last seen {date(item.last_seen_at)}
+                            {item.resolved_by ? ` · resolved by ${item.resolved_by}` : ""}
+                          </p>
+                          <p className="text-xs text-destructive">{item.error_message}</p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={downloadUnsupportedFile.isPending}
+                            onClick={() => downloadUnsupportedFile.mutate({ id: item.id, filename: item.filename })}
+                          >
+                            Download
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() =>
+                              updateUnsupportedFileStatus.mutate({
+                                id: item.id,
+                                status: item.status === "resolved" ? "open" : "resolved",
+                              })
+                            }
+                          >
+                            {item.status === "resolved" ? "Reopen" : "Mark resolved"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            disabled={busy}
+                            onClick={() => deleteUnsupportedFile.mutate(item.id)}
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                No {unsupportedStatus === "all" ? "" : `${unsupportedStatus} `}unsupported files recorded.
+              </p>
+            )}
           </CardContent>
         </Card>
         ) : null}

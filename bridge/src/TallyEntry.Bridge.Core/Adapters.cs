@@ -116,7 +116,7 @@ public abstract class TallyXmlAdapter(TallyHttpClient http, string name) : ITall
     {
         Validators.Master(spec, create: true);
         IReadOnlyList<IReadOnlyDictionary<string, string>>? mastersBefore = null;
-        if (spec.Kind is "stock_group" or "stock_category")
+        if (spec.Kind is "stock_group" or "stock_category" or "stock_item" or "godown")
         {
             var kind = MasterKinds.Find(spec.Kind)!;
             mastersBefore = await ListMastersAsync(ep, company, kind, null, null, ct);
@@ -164,7 +164,8 @@ public abstract class TallyXmlAdapter(TallyHttpClient http, string name) : ITall
             if (after.Any(master =>
                     string.Equals(master.GetValueOrDefault("name"), spec.Name, StringComparison.OrdinalIgnoreCase) &&
                     !mastersBefore.Any(previous => string.Equals(previous.GetValueOrDefault("name"), spec.Name, StringComparison.OrdinalIgnoreCase)) &&
-                    MasterParentMatches(spec, master.GetValueOrDefault("parent", ""))))
+                    MasterParentMatches(spec, master.GetValueOrDefault("parent", "")) &&
+                    MasterUnitMatches(spec, master.GetValueOrDefault("baseunits", ""))))
                 return r;
             throw;
         }
@@ -177,6 +178,11 @@ public abstract class TallyXmlAdapter(TallyHttpClient http, string name) : ITall
             return string.IsNullOrWhiteSpace(actualParent) || string.Equals(actualParent.Trim(), "Primary", StringComparison.OrdinalIgnoreCase);
         return string.Equals(spec.Parent.Trim(), actualParent.Trim(), StringComparison.OrdinalIgnoreCase);
     }
+
+    private static bool MasterUnitMatches(MasterMutationSpec spec, string actualUnit) =>
+        spec.Kind != "stock_item" ||
+        string.IsNullOrWhiteSpace(spec.Unit) ||
+        string.Equals(spec.Unit.Trim(), actualUnit.Trim(), StringComparison.OrdinalIgnoreCase);
 
     public async Task<ImportResult> UpdateMasterAsync(TallyEndpoint ep, string company, MasterMutationSpec spec, CancellationToken ct)
     {

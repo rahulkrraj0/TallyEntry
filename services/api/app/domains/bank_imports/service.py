@@ -45,6 +45,7 @@ from app.domains.import_templates import ImportTemplate, get_template, record_su
 from app.domains.jobs.models import SyncJob
 from app.domains.jobs.service import _transition, create_command_job, dispatch_job
 from app.domains.masters.ledgers.service import ledger_service
+from app.domains.unsupported_files import service as unsupported_files_service
 from app.websocket.dispatcher import ConnectorCommandFailed, execute_connector_command
 from app.websocket.manager import CommandUncertain, ConnectorOffline
 from app.websocket.protocol import ACTION_LEDGER_LIST, ACTION_MASTER_LIST, ACTION_VOUCHER_CREATE
@@ -226,6 +227,28 @@ def _dec(value: Any) -> Decimal:
         return Decimal("0.00")
 
 
+async def _record_unsupported_bank_import(import_id: uuid.UUID, path: Path, error_message: str) -> None:
+    if not path.exists():
+        return
+    try:
+        async with SessionLocal() as session:
+            imp = await session.get(BankImport, import_id)
+            if imp is None:
+                return
+            await unsupported_files_service.record_from_path(
+                source="bank_statement",
+                organization_id=imp.organization_id,
+                company_id=imp.company_id,
+                reported_by=str(imp.created_by),
+                filename=imp.source_filename,
+                source_path=path,
+                error_message=error_message,
+                content_type=None,
+            )
+    except Exception:
+        logger.warning("Failed to record unsupported bank import %s", import_id, exc_info=True)
+
+
 async def _extract(
     import_id: uuid.UUID,
     path: Path,
@@ -246,11 +269,22 @@ async def _extract(
             except Exception as exc:
                 # Log the exception TYPE only: the message can quote statement text.
                 logger.warning("bank import %s failed: %s", import_id, type(exc).__name__)
-                await _mark_failed(import_id, _safe_error(exc))
+                safe_msg = _safe_error(exc)
+                if "password" not in type(exc).__name__.lower() and not isinstance(
+                    exc, (engine.BankEngineUnavailable, ImportError)
+                ):
+                    await _record_unsupported_bank_import(import_id, path, safe_msg)
+                await _mark_failed(import_id, safe_msg)
                 return
         if not result.get("bank_account_number"):
             result.setdefault("warnings", []).append(
                 "The bank account number could not be extracted. Confirm the account number before creating a bank ledger."
+            )
+        if not (result.get("transactions") or []):
+            await _record_unsupported_bank_import(
+                import_id,
+                path,
+                "No transactions could be extracted from this bank statement.",
             )
     finally:
         pdf_password = None  # noqa: F841 - drop the reference; it was never stored

@@ -97,6 +97,27 @@ await T("Stock master duplicate is rejected before import", async () =>
         "TALLY_MASTER_ALREADY_EXISTS");
     Eq(e.Mock.ImportRequests, 0, "duplicate create must not be sent");
 });
+await T("Stock item create is confirmed by readback when Tally reports zero or altered counts", async () =>
+{
+    using var e = new Env();
+    e.Mock.SuppressStockMasterCreateCounts = true;
+    var (adapter, _) = await e.Factory.ResolveAsync(e.Ep, ct);
+    await adapter.CreateMasterAsync(e.Ep, Env.Co.Name, new("stock_item", Name: "DAPNFL", Parent: "", Unit: "BAG", ProductCode: "31053000"), ct);
+    var items = await adapter.ListMastersAsync(e.Ep, Env.Co.Name, MasterKinds.Find("stock_item")!, null, null, ct);
+    Eq(items.Single()["name"], "DAPNFL", "stock item readback");
+    Eq(items.Single()["baseunits"], "BAG", "stock item unit");
+    Eq(e.Mock.ImportRequests, 1, "import count");
+});
+await T("Stock item duplicate is rejected before import", async () =>
+{
+    using var e = new Env();
+    e.Mock.SeedMaster(Env.Co.Name, "STOCKITEM", ("NAME", "DAPNFL"), ("PARENT", "Primary"), ("BASEUNITS", "BAG"));
+    var (adapter, _) = await e.Factory.ResolveAsync(e.Ep, ct);
+    await Throws<TallyRejectedException>(
+        () => adapter.CreateMasterAsync(e.Ep, Env.Co.Name, new("stock_item", Name: "DAPNFL", Parent: "", Unit: "BAG"), ct),
+        "TALLY_MASTER_ALREADY_EXISTS");
+    Eq(e.Mock.ImportRequests, 0, "duplicate stock item create must not be sent");
+});
 await T("Top-level stock group creation does not require the nonexistent Primary stock group", async () =>
 {
     var spec = new MasterMutationSpec("stock_group", Name: "Finished Goods", Parent: "");

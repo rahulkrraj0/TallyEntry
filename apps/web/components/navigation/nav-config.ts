@@ -166,6 +166,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Organizations & users", href: "/platform-admin/organizations", icon: "Users", availability: "supported", adminOnly: true },
       { label: "Payment review", href: "/platform-admin/payments", icon: "CreditCard", availability: "supported", adminOnly: true },
       { label: "Format reviews", href: "/platform-admin/import-reviews", icon: "FileType", availability: "supported", adminOnly: true },
+      { label: "Unsupported files", href: "/platform-admin/unsupported-files", icon: "Files", availability: "supported", adminOnly: true },
       { label: "Referrals & payouts", href: "/platform-admin/referrals", icon: "HandCoins", availability: "supported", adminOnly: true },
       { label: "Admin audit log", href: "/platform-admin/audit", icon: "History", availability: "supported", adminOnly: true },
       { label: "Database backup", href: "/platform-admin/database", icon: "Files", availability: "supported", adminOnly: true },

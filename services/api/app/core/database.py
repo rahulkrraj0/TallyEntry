@@ -37,6 +37,7 @@ async def create_all() -> None:
     import app.domains.documents.models  # noqa: F401
     import app.domains.import_templates  # noqa: F401
     import app.domains.jobs.models  # noqa: F401
+    import app.domains.unsupported_files.models  # noqa: F401
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

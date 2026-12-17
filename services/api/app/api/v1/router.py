@@ -14,6 +14,7 @@ from app.domains.inventory.router import router as inventory_router
 from app.domains.import_templates import router as import_templates_router
 from app.domains.import_templates import admin_router as import_templates_admin_router
 from app.domains.jobs.router import router as job_router
+from app.domains.unsupported_files.router import admin_router as unsupported_files_admin_router
 from app.domains.masters.router import router as masters_router
 from app.domains.organizations.router import router as org_router
 from app.domains.reports.router import router as report_router
@@ -37,4 +38,5 @@ router.include_router(gst_router)
 router.include_router(document_router)
 router.include_router(import_templates_router)
 router.include_router(import_templates_admin_router)
+router.include_router(unsupported_files_admin_router)
 router.include_router(job_router)

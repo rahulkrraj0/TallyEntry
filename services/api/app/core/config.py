@@ -63,6 +63,7 @@ class Settings(BaseSettings):
 
     # Document Center uploads use a persistent volume and expire automatically.
     documents_dir: str = "/tmp/tallyentry-documents"
+    unsupported_files_dir: str = "/tmp/tallyentry-unsupported"
     documents_max_upload_bytes: int = 25 * 1024 * 1024
     documents_retention_hours: int = 24
     documents_cleanup_interval_seconds: int = 300

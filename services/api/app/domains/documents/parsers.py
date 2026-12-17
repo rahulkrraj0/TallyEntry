@@ -263,7 +263,10 @@ _ALIASES = {
     "credit": {"credit", "cr", "credit amount", "credit amt"},
     "narration": {"narration", "remarks", "description", "narr"},
 }
-_DATE_FORMATS = ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d-%b-%Y", "%d-%b-%y", "%d %b %Y", "%d.%m.%Y", "%Y%m%d")
+_DATE_FORMATS = (
+    "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d-%b-%Y", "%d-%b-%y", "%d %b %Y", "%d.%m.%Y",
+    "%d/%m/%y", "%d-%m-%y", "%d.%m.%y", "%d %b %y", "%Y%m%d",
+)
 
 
 def _cell_date(v: Any) -> date | None:
@@ -1054,6 +1057,8 @@ def _gst_return_columns(header: list[Any]) -> dict[str, int]:
             columns.setdefault("invoice_total", index)
         if key in {"document type", "doc type"}:
             columns.setdefault("document_type", index)
+        if "reverse charge" in key or key in {"rcm", "supply attract reverse charge"}:
+            columns.setdefault("reverse_charge", index)
         if key in {"pos", "place of supply", "state place of supply"}:
             columns.setdefault("place", index)
         if ("igst" in key or "integrated tax" in key) and not is_rate_column:
@@ -1301,12 +1306,45 @@ def _parse_gst_sales_csv(data: bytes, filename: str) -> Parsed | None:
 
 
 _GST_IGNORED_SHEETS = ("amend", "b2ba", "note", "credit debit", "summary", "ratewise", "b2c", "tds", "isd", "eco")
+_GST_IGNORED_SECTION_TITLES = (
+    "amendment", "credit note", "debit note", "debit credit note", "credit debit note",
+    "documents reported by eco", "isd credit", "import of goods", "itc reversed", "itc reversal", "itc rejected",
+)
+
+
+def _gst_section_ignored(rows: list[list[Any]], header_at: int) -> str | None:
+    title_rows: list[list[Any]] = []
+    for row in reversed(rows[max(0, header_at - 4):header_at]):
+        first_cell = _header_key(row[0] if row else "")
+        if first_cell.startswith("goods and services tax"):
+            break
+        if any(str(c or "").strip() for c in row[:10]):
+            title_rows.append(row)
+    context = " ".join(
+        _header_key(cell)
+        for row in title_rows
+        for cell in row[:4]
+        if str(cell or "").strip()
+    )
+    for term in _GST_IGNORED_SECTION_TITLES:
+        if term in context:
+            return " ".join(
+                str(cell).strip()
+                for row in reversed(title_rows)
+                for cell in row[:3]
+                if str(cell or "").strip()
+            ) or term
+    return None
 
 
 def _parse_gst_return_workbook(data: bytes, filename: str) -> Parsed | None:
-    if not filename.lower().endswith((".xlsx", ".xls")):
+    lower_name = filename.lower()
+    if lower_name.endswith(".csv"):
+        sheets = [("CSV", _read_rows(data, filename))]
+    elif lower_name.endswith((".xlsx", ".xls")):
+        sheets = _read_excel_sheets(data, filename)
+    else:
         return None
-    sheets = _read_excel_sheets(data, filename)
     gst_markers = ("gstr", "return period", "tax period", "gstin :", "gstin of supplier")
     workbook_text = " ".join(
         [filename, *(name for name, _ in sheets)]
@@ -1340,12 +1378,19 @@ def _parse_gst_return_workbook(data: bytes, filename: str) -> Parsed | None:
             if any(_gst_return_columns(row).get("number") is not None for row in rows[:100]):
                 ignored_sheets.add(sheet_name)
             continue
-        for header_at in range(min(len(rows), 100)):
+        header_at = 0
+        while header_at < len(rows):
             header = _gst_table_header(rows, header_at)
             if header:
                 data_at, columns = header
-                tables.append((sheet_name, rows, header_at, data_at, columns))
-                break
+                ignored_title = _gst_section_ignored(rows, header_at)
+                if ignored_title:
+                    ignored_sheets.add(ignored_title)
+                else:
+                    tables.append((sheet_name, rows, header_at, data_at, columns))
+                header_at = data_at
+                continue
+            header_at += 1
 
     if not tables:
         if any(
@@ -1372,11 +1417,12 @@ def _parse_gst_return_workbook(data: bytes, filename: str) -> Parsed | None:
     skipped_duplicates = False
 
     missing_invoice_values = False
+    has_reverse_charge = False
     for sheet_name, rows, header_at, data_at, columns in tables:
         next_header = next(
             (
                 index for index in range(data_at, len(rows))
-                if _gst_table_header(rows, index) is not None
+                if _gst_table_header(rows, index) is not None or _gst_section_ignored(rows, index + 1) is not None
             ),
             len(rows),
         )
@@ -1389,9 +1435,11 @@ def _parse_gst_return_workbook(data: bytes, filename: str) -> Parsed | None:
 
         for row_number, row in enumerate(rows[data_at:next_header], start=data_at + 1):
             if not any(str(cell or "").strip() for cell in row):
+                last_identity = None
                 continue
             first_value = next((cell for cell in row if str(cell or "").strip()), None)
             if _header_key(first_value) in {"total", "grand total", "subtotal", "sub total"}:
+                last_identity = None
                 continue
 
             number = str(value(row, "number") or "").strip()
@@ -1408,14 +1456,19 @@ def _parse_gst_return_workbook(data: bytes, filename: str) -> Parsed | None:
             when = _cell_date(value(row, "date"))
             party = str(value(row, "party") or "").strip()
             gstin = str(value(row, "gstin") or "").strip()
+            reverse_charge = str(value(row, "reverse_charge") or "").strip().casefold() in {"y", "yes", "true", "1"}
             raw_taxable = value(row, "taxable")
             raw_tax_values = {
                 name: value(row, name) for name in ("igst", "cgst", "sgst", "cess")
             }
             raw_combined_tax = value(row, "cgst_sgst")
+            raw_total = value(row, "invoice_total")
             has_amount = any(
                 item not in (None, "") for item in (raw_taxable, *raw_tax_values.values(), raw_combined_tax)
             )
+            if (not number and when is None and not party and not gstin) and raw_total not in (None, ""):
+                last_identity = None
+                continue
             if (not number or when is None) and last_identity is not None and has_amount:
                 previous = records.get(last_identity)
                 if previous is not None and (
@@ -1449,6 +1502,7 @@ def _parse_gst_return_workbook(data: bytes, filename: str) -> Parsed | None:
                     "party": party,
                     "gstin": gstin,
                     "place": str(value(row, "place") or "").strip(),
+                    "reverse_charge": reverse_charge,
                     "taxable": Decimal("0"),
                     "taxes": {name: Decimal("0") for name in ("igst", "cgst", "sgst", "cess")},
                     "invoice_total": None,
@@ -1456,10 +1510,12 @@ def _parse_gst_return_workbook(data: bytes, filename: str) -> Parsed | None:
                     "row": row_number,
                 }
                 records[identity] = record
-            elif not record["party"] and party:
-                record["party"] = party
-            elif not record["place"] and value(row, "place"):
-                record["place"] = str(value(row, "place")).strip()
+            else:
+                record["reverse_charge"] = record["reverse_charge"] or reverse_charge
+                if not record["party"] and party:
+                    record["party"] = party
+                if not record["place"] and value(row, "place"):
+                    record["place"] = str(value(row, "place")).strip()
 
             try:
                 taxable = _template_amount(raw_taxable, row_number, "Taxable value")
@@ -1525,12 +1581,19 @@ def _parse_gst_return_workbook(data: bytes, filename: str) -> Parsed | None:
                 draft.errors.append(f"Row {record['row']}: supplier GSTIN is missing.")
             if record["taxable"] <= 0:
                 draft.errors.append(f"Row {record['row']}: Taxable value must be positive.")
-            amounts = {"taxable": record["taxable"], **record["taxes"]}
-            for name in ("taxable", "igst", "cgst", "sgst", "cess"):
-                amount = amounts[name]
-                if amount:
-                    candidates = _MAIN_LEDGER_CANDIDATES["Purchase"] if name == "taxable" else _tax_candidates("Purchase", name)
-                    draft.lines.append(Line(candidates[0], amount, True, ledger_candidates=candidates))
+            is_rcm = bool(record.get("reverse_charge"))
+            if is_rcm:
+                has_reverse_charge = True
+                candidates = _MAIN_LEDGER_CANDIDATES["Purchase"]
+                if record["taxable"]:
+                    draft.lines.append(Line(candidates[0], record["taxable"], True, ledger_candidates=candidates))
+            else:
+                amounts = {"taxable": record["taxable"], **record["taxes"]}
+                for name in ("taxable", "igst", "cgst", "sgst", "cess"):
+                    amount = amounts[name]
+                    if amount:
+                        candidates = _MAIN_LEDGER_CANDIDATES["Purchase"] if name == "taxable" else _tax_candidates("Purchase", name)
+                        draft.lines.append(Line(candidates[0], amount, True, ledger_candidates=candidates))
 
             computed_total = sum((line.amount for line in draft.lines), Decimal("0"))
             supplier_total = record["invoice_total"]
@@ -1572,6 +1635,10 @@ def _parse_gst_return_workbook(data: bytes, filename: str) -> Parsed | None:
         output.warnings.append("Non-invoice GST sections were skipped: " + ", ".join(sorted(ignored_sheets)) + ".")
     if missing_invoice_values:
         output.warnings.append("Some invoice rows do not contain a printed invoice value; totals use taxable value plus reported GST.")
+    if has_reverse_charge:
+        output.warnings.append(
+            "Reverse-charge (RCM) invoices were imported with supplier payable equal to taxable value; account for RCM GST liability and ITC separately in Tally."
+        )
     return output
 
 
@@ -1703,46 +1770,252 @@ def parse_sheet(
 
 _PDF_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,4})?"
 _PDF_MONEY = r"(?:\d{1,2}(?:,\d{2})*,\d{3}|\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,3})?"
+_PDF_CURRENCY = r"(?:Rs\.?|INR|[₹¥`*=?]|\[|\]|\(cid:\d+\))"
 _PDF_GSTIN = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9]\b", re.I)
 _PDF_ITEM = re.compile(
     rf"^\s*(?P<number>\d{{1,4}})\.\s+(?P<description>.+?)\s+"
-    rf"(?P<hsn>[A-Z0-9-]{{4,12}})\s+(?P<quantity>{_PDF_NUMBER})\s+"
+    rf"(?P<hsn>[A-Z0-9-]{{4,12}})\s+(?P<quantity>{_PDF_NUMBER})\s*"
     rf"(?P<unit>[A-Z][A-Z.]{{0,15}})\s+(?P<list_price>{_PDF_MONEY})\s+"
     rf"(?P<discount>{_PDF_NUMBER})\s*%\s+(?P<price>{_PDF_MONEY})\s+"
-    rf"(?P<amount>{_PDF_MONEY})\s*$",
+    rf"(?:{_PDF_CURRENCY}\s*)*(?P<amount>{_PDF_MONEY})\s*$",
     re.IGNORECASE,
 )
 _PDF_TALLY_ITEM = re.compile(
     rf"^\s*(?P<number>\d{{1,4}})\s+(?P<description>.+?)\s+"
-    rf"(?P<hsn>[A-Z0-9-]{{4,12}})\s+(?P<quantity>{_PDF_NUMBER})\s+"
+    rf"(?P<hsn>[A-Z0-9-]{{4,12}})\s+(?P<quantity>{_PDF_NUMBER})\s*"
     rf"(?P<unit>[A-Z][A-Z.]{{0,15}})\s+(?P<price>{_PDF_MONEY})\s+"
-    rf"[A-Z][A-Z.]{{0,15}}\s+(?P<amount>{_PDF_MONEY})\s*$",
+    rf"[A-Z][A-Z.]{{0,15}}\s+(?:{_PDF_CURRENCY}\s*)*(?P<amount>{_PDF_MONEY})\s*$",
     re.IGNORECASE,
 )
 _PDF_TALLY_ITEM_LIST_PRICE = re.compile(
     rf"^\s*(?P<number>\d{{1,4}})\s+(?P<description>.+?)\s+"
-    rf"(?P<hsn>[A-Z0-9-]{{4,12}})\s+(?P<quantity>{_PDF_NUMBER})\s+"
+    rf"(?P<hsn>[A-Z0-9-]{{4,12}})\s+(?P<quantity>{_PDF_NUMBER})\s*"
     rf"(?P<unit>[A-Z][A-Z.]{{0,15}})\s+(?P<list_price>{_PDF_MONEY})\s+"
-    rf"(?P<price>{_PDF_MONEY})\s+[A-Z][A-Z.]{{0,15}}\s+(?P<amount>{_PDF_MONEY})\s*$",
+    rf"(?P<price>{_PDF_MONEY})\s+[A-Z][A-Z.]{{0,15}}\s+(?:{_PDF_CURRENCY}\s*)*(?P<amount>{_PDF_MONEY})\s*$",
+    re.IGNORECASE,
+)
+_PDF_TALLY_ITEM_LIST_PRICE_OCR = re.compile(
+    rf"^\s*(?:(?P<number>\d{{1,4}})\s+)?(?P<description>(?=.*[A-Za-z]).+?)\s+"
+    rf"(?P<hsn>\d{{4,12}})\s+(?P<quantity>{_PDF_NUMBER})\s*"
+    rf"(?P<unit>[A-Z][A-Z.]{{0,15}})\s+(?P<list_price>{_PDF_MONEY})\s+"
+    rf"(?P<price>{_PDF_MONEY})\s+(?:[A-Z][A-Z.]{{0,15}}\s+)?(?:{_PDF_CURRENCY}\s*)*(?P<amount>{_PDF_MONEY})\s*$",
     re.IGNORECASE,
 )
 _PDF_TALLY_ITEM_NO_HSN = re.compile(
     rf"^\s*(?P<number>\d{{1,4}})\s+(?P<description>.+?)\s+"
-    rf"(?P<quantity>{_PDF_NUMBER})\s+(?P<unit>[A-Z][A-Z.]{{0,15}})\s+"
-    rf"(?P<price>{_PDF_MONEY})\s+[A-Z][A-Z.]{{0,15}}\s+(?P<amount>{_PDF_MONEY})\s*$",
+    rf"(?P<quantity>{_PDF_NUMBER})\s*(?P<unit>[A-Z][A-Z.]{{0,15}})\s+"
+    rf"(?P<price>{_PDF_MONEY})\s+[A-Z][A-Z.]{{0,15}}\s+(?:{_PDF_CURRENCY}\s*)*(?P<amount>{_PDF_MONEY})\s*$",
     re.IGNORECASE,
 )
+_PDF_BOX_QTY_ITEM = re.compile(
+    rf"^\s*(?P<number>\d{{1,4}})\s+(?P<description>.+?)\s+"
+    rf"(?P<hsn>\d{{4,12}})\s+\d{{1,6}}(?:\.\d{{1,2}})?\s+"
+    rf"(?P<quantity>{_PDF_NUMBER})\s*(?P<unit>[A-Z][A-Z.]{{0,15}})\s+"
+    rf"(?P<price>{_PDF_MONEY})\s+(?:{_PDF_CURRENCY}\s*)*(?P<amount>{_PDF_MONEY})\s*$",
+    re.IGNORECASE,
+)
+_PDF_PACK_PCS_ITEM = re.compile(
+    rf"^\s*(?P<number>\d{{1,3}})\s+(?P<description>(?=.*[A-Za-z]).+?)\s+"
+    rf"(?P<pack>\d{{1,4}}[*xX×]\d{{1,4}})\s+(?P<quantity>{_PDF_NUMBER})\s+"
+    rf"(?P<price>{_PDF_MONEY})\s+(?:{_PDF_CURRENCY}\s*)*(?P<amount>{_PDF_MONEY})\s*$",
+    re.IGNORECASE,
+)
+_PDF_PACK_PCS_MTS_ITEM = re.compile(
+    rf"^\s*(?P<number>\d{{1,3}})\s+(?P<description>(?=.*[A-Za-z]).+?)\s+"
+    rf"(?P<pcs>{_PDF_NUMBER})\s+(?P<mts>{_PDF_NUMBER})\s+"
+    rf"(?P<price>{_PDF_MONEY})\s+(?:{_PDF_CURRENCY}\s*)*(?P<amount>{_PDF_MONEY})\s*$",
+    re.IGNORECASE,
+)
+_PDF_LANCER_FOOTWEAR_ITEM = re.compile(
+    rf"^\s*(?P<number>\d{{1,3}})\s+(?P<description>(?=.*[A-Za-z]).+?)\s+"
+    rf"(?:\d{{1,2}}(?:[Xx*]\d{{1,2}})?\s+[A-Z]{{1,3}}\s+)?"
+    rf"(?P<hsn>\d{{6,8}})\s+(?P<ctn>\d+)\s+(?P<quantity>\d+)\s+"
+    rf"\d+(?:\.\d{{1,2}})?\s+\d+(?:\.\d{{1,2}})?\s+"
+    rf"(?P<price>{_PDF_MONEY})\s+(?P<row_total>{_PDF_MONEY})\s+"
+    rf"(?:\d*\.\d{{1,2}})\s+(?P<amount>{_PDF_MONEY})\s+"
+    rf"\d+\.\d{{2}}\s+{_PDF_MONEY}\s+\d+\.\d{{2}}\s+{_PDF_MONEY}\s+\d+\.\d{{2}}\s+{_PDF_MONEY}\s*$",
+    re.IGNORECASE,
+)
+_PDF_NET_RATE_TAX_ITEM = re.compile(
+    rf"^\s*(?P<number>\d{{1,4}})\s+(?P<description>(?=.*[A-Za-z]).+?)\s+"
+    rf"(?P<hsn>\d{{4,12}})\s+(?P<net_rate>{_PDF_MONEY})[)\]]?\s+"
+    rf"(?:(?P<tax_rate>\d{{1,2}}(?:\.\d{{1,2}})?)\s*%?\s+)?"
+    rf"(?P<quantity>{_PDF_NUMBER})\s*(?P<unit>[A-Z][A-Z.]{{0,15}})\s+"
+    rf"(?P<price>{_PDF_MONEY})\s+(?P<taxable>{_PDF_MONEY})\s+"
+    rf"(?:{_PDF_CURRENCY}\s*)*(?P<amount>{_PDF_MONEY})\s*$",
+    re.IGNORECASE,
+)
+
+
+def _clean_pdf_line(line: str) -> str:
+    cleaned = re.sub(r"\(cid:\d+\)", " ", line).replace("|", " ")
+    return re.sub(r"(\d),\s+(\d{2}(?=,\d{3})|\d{3}\b)", r"\1,\2", cleaned)
+
+
+def _merge_wrapped_invoice_lines(page_text: str) -> list[str]:
+    """Yield cleaned lines, joining multi-line wrapped footwear/tax table rows when present."""
+    raw_lines = [_clean_pdf_line(line) for line in page_text.splitlines()]
+    tax_tail_re = re.compile(
+        rf"\b\d+\.\d{{2}}\s+{_PDF_MONEY}\s+\d+\.\d{{2}}\s+{_PDF_MONEY}\s+\d+\.\d{{2}}\s+{_PDF_MONEY}\s*$"
+    )
+    row_start_re = re.compile(r"^\s*\d{1,3}\s+[A-Za-z]")
+    stop_re = re.compile(r"^\s*(?:GRAND\s+TOTAL|Gross\s+Total|Total\b|Invoice\s+Value|Signature\s*:)", re.I)
+
+    out: list[str] = []
+    pending: list[str] = []
+    in_wrapped_table = any(re.search(r"\bEX-FAC(?:T)?\b", ln, re.I) for ln in raw_lines) and any(
+        re.search(r"\bIGST\s+TAX\b", ln, re.I) for ln in raw_lines
+    )
+
+    def flush_pending() -> None:
+        if not pending:
+            return
+        joined = ""
+        for part in pending:
+            s = part.strip()
+            if not s:
+                continue
+            if not joined:
+                joined = s
+            elif joined.endswith("/"):
+                joined += s
+            elif re.match(r"^\d{2}(?:\s|$)", s) and joined.endswith("."):
+                joined += s
+            elif re.match(r"^\.\d{2}(?:\s|$)", s) and re.search(r"(?<![.\d])\d+$", joined):
+                joined += s
+            else:
+                joined += " " + s
+        if joined:
+            joined = re.sub(r"(\d)\.\s+(\d{2}\b)", r"\1.\2", joined)
+            joined = re.sub(r"(?<![.\d])(\d+)\s+\.(\d{2}\b)", r"\1.\2", joined)
+            out.append(joined)
+        pending.clear()
+
+    if not in_wrapped_table:
+        return raw_lines
+
+    table_active = False
+    for line in raw_lines:
+        if not table_active:
+            out.append(line)
+            if re.search(r"\bIGST\s+TAX\b", line, re.I):
+                table_active = True
+            continue
+        if stop_re.match(line):
+            flush_pending()
+            table_active = False
+            out.append(line)
+            continue
+        if not pending:
+            if row_start_re.match(line):
+                pending.append(line)
+                if tax_tail_re.search(line):
+                    flush_pending()
+            else:
+                out.append(line)
+        else:
+            pending.append(line)
+            if tax_tail_re.search(line):
+                flush_pending()
+    flush_pending()
+    return out
 
 
 def _pdf_first_column(value: str) -> str:
     return re.split(r"\s{2,}", value.strip(), maxsplit=1)[0].strip()
 
 
+_IGNORED_INVOICE_NUMBERS = {"dated", "date", "e-way", "bill", "invoice", "order", "document", "value", "amount"}
+_SELLER_SKIP_RE = re.compile(
+    r"\b(?:ORIGINAL|DUPLICATE|TRIPLICATE|ORIG/DUPL|DUPL/TRIP|INVOICE|DATED|DATE|TRANSPORT|PLACE OF SUPPLY|GSTIN|GST\s*-|PAN|IRN|E-WAY|"
+    r"DELIVERY NOTE|MODE/TERMS|ACK|DOCUMENT TYPE|SUPPLY TYPE|PHONE|PHONES|MOBILE|[CG]IN:|EMAIL|E-MAIL|PARTY:|VNO:|PAGE\s+\d+|"
+    r"SHREE\s+GANESHAYA|UDYAM|MSME|SHOP\s+NO|FLOOR|ROAD|MARKET|BUILDING|DEALERS\s+OF|BANK\s+DETAILS|PRE-AUTHENTICATED|"
+    r"CUSTOMER\s+SIGNATURE)\b",
+    re.I,
+)
+_SELLER_ADDRESS_RE = re.compile(
+    r"\b(?:Address|Dist\.?|District|State|Uttar\s+Pradesh|Pin\b|Colony|Nagar|Road|Lane|Street|Bazar|City)\b|\d{5,}",
+    re.I,
+)
+_DECL_SELLER_SKIP_RE = re.compile(
+    r"\b(?:RECIPIENT|BUYER|TRANSPORTER|SUPPLIER|CONSIGNOR|CONSIGNEE|OFFICE|RECORD|AUDIT|TAX\s+PURPOSES|ONLY|THE)\b",
+    re.I,
+)
+
+
+def _normalize_ocr_gstin(raw: str) -> str | None:
+    """Repair deterministic OCR lookalikes inside a 15-character GSTIN-labeled token."""
+    token = raw.strip().upper()
+    if len(token) != 15:
+        return None
+    if _PDF_GSTIN.fullmatch(token):
+        return token
+    to_digit = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "S": "5", "B": "8"})
+    to_alpha = str.maketrans({"0": "O", "1": "I", "2": "Z", "5": "S", "8": "B", ")": "J", "]": "J"})
+    z_char = "Z" if token[13] in {"Z", "2", "7"} else token[13]
+    fixed = (
+        token[:2].translate(to_digit)
+        + token[2:7].translate(to_alpha)
+        + token[7:11].translate(to_digit)
+        + token[11].translate(to_alpha)
+        + token[12]
+        + z_char
+        + token[14]
+    )
+    return fixed if _PDF_GSTIN.fullmatch(fixed) else None
+
+
+def _extract_pdf_gstins(text: str) -> list[str]:
+    """Extract strict GSTINs plus OCR-repaired 15-char tokens explicitly labeled GST/GSTIN."""
+    found = [match.upper() for match in _PDF_GSTIN.findall(text)]
+    for line in text.splitlines():
+        for match in re.finditer(r"\bGST(?:IN(?:\s*/?\s*UIN)?|[\s.]*No\.?)?\s*[:.\-]*\s*([A-Z0-9)\]]{15})\b", line, re.I):
+            fixed = _normalize_ocr_gstin(match.group(1))
+            if fixed:
+                found.append(fixed)
+    return list(dict.fromkeys(found))
+
+
+def _valid_invoice_number(candidate: str) -> bool:
+    cleaned = candidate.strip()
+    return bool(cleaned) and cleaned.casefold() not in _IGNORED_INVOICE_NUMBERS and any(ch.isdigit() for ch in cleaned)
+
+
+def _extract_dated_invoice_pair(value_line: str, *, allow_eway_before_date: bool = False) -> tuple[str, date | None]:
+    cleaned_line = _clean_pdf_line(value_line).replace("[", " ").replace("]", " ")
+    eway_dated_value = re.search(
+        r"\b(?P<number>[A-Z0-9][A-Z0-9/-]*)\s+(?P<eway>\d{10,15})\s+"
+        r"(?P<date>\d{1,2}[-/](?:\d{1,2}|[A-Za-z]{3,9})[-/]\d{2,4})\b",
+        cleaned_line,
+        re.I,
+    )
+    if (
+        eway_dated_value
+        and _valid_invoice_number(eway_dated_value.group("number"))
+        and (allow_eway_before_date or len(eway_dated_value.group("eway")) == 12)
+    ):
+        return eway_dated_value.group("number"), _cell_date(eway_dated_value.group("date"))
+    dated_value = re.search(
+        r"\b(?P<number>[A-Z0-9][A-Z0-9/-]*)\s+(?P<date>\d{1,2}[-/](?:\d{1,2}|[A-Za-z]{3,9})[-/]\d{2,4})\b",
+        cleaned_line,
+        re.I,
+    )
+    if dated_value and _valid_invoice_number(dated_value.group("number")):
+        return dated_value.group("number"), _cell_date(dated_value.group("date"))
+    return "", None
+
+
 def _pdf_header(text: str) -> dict[str, Any] | None:
     lines = text.splitlines()
-    invoice_marker = next((index for index, line in enumerate(lines) if re.search(r"\b(?:TAX\s+)?INVOICE\b", line, re.I)), None)
+    invoice_marker = next((index for index, line in enumerate(lines) if re.search(r"\b(?:TAX[\s-]+)?INVOICE\b", line, re.I)), None)
     if invoice_marker is None:
-        return None
+        if re.search(r"\b(?:Invoice|Bill)\s*(?:Serial\s+Number|No\.?|Number|#)\b", text, re.I) and _PDF_GSTIN.search(text):
+            invoice_marker = next(
+                (index for index, line in enumerate(lines) if re.search(r"\b(?:Invoice|Bill)\s*(?:Serial\s+Number|No\.?|Number|#)\b", line, re.I)),
+                None,
+            )
+        if invoice_marker is None:
+            return None
 
     invoice_number = ""
     invoice_date: date | None = None
@@ -1751,18 +2024,25 @@ def _pdf_header(text: str) -> dict[str, Any] | None:
     seller_gstin = ""
     buyer_gstin = ""
     place_of_supply = ""
-    invoice_match = re.search(r"\bInvoice\s*(?:No\.?|Number|#)\s*[:.\-]*\s*([A-Z0-9][A-Z0-9/-]*)", text, re.I)
-    if invoice_match and invoice_match.group(1).casefold() not in {"dated", "date", "e-way", "bill"}:
+    header_hsn = ""
+    invoice_match = re.search(r"\b(?:Invoice|Bill)\s*(?:Serial\s+Number|No\.?|Number|#)\s*[:.\-]*\s*([A-Z0-9][A-Z0-9/-]*)", text, re.I)
+    if invoice_match and _valid_invoice_number(invoice_match.group(1)):
         invoice_number = invoice_match.group(1).strip()
     date_match = re.search(
-        r"\b(?:Dated|Invoice\s+Date)\s*[:.\-]*\s*(\d{1,2}[-/ ](?:\d{1,2}|[A-Za-z]{3,9})[-/ ]\d{2,4})",
+        r"\b(?:Dated|Invoice\s+Date|Bill\s+Date)\s*[:.\-]*\s*(\d{1,2}[-/ ](?:\d{1,2}|[A-Za-z]{3,9})[-/ ]\d{2,4})",
         text,
         re.I,
     )
+    if not date_match:
+        date_match = re.search(
+            r"(?<!Ack\s)(?<!LR\s)(?<!Note\s)\bDate\s*[:.\-]*\s*(\d{1,2}[-/ ](?:\d{1,2}|[A-Za-z]{3,9})[-/ ]\d{2,4})",
+            text,
+            re.I,
+        )
     if date_match:
         invoice_date = _cell_date(date_match.group(1))
     if not invoice_number or invoice_date is None:
-        invoice_label = re.compile(r"\bInvoice\s*(?:No\.?|Number|#)\b", re.I)
+        invoice_label = re.compile(r"\b(?:Invoice|Bill)\s*(?:Serial\s+Number|No\.?|Number|#)\b", re.I)
         date_value_pattern = re.compile(
             r"\b\d{1,2}[-/ ](?:\d{1,2}|[A-Za-z]{3,9})[-/ ]\d{2,4}\b",
             re.I,
@@ -1770,17 +2050,16 @@ def _pdf_header(text: str) -> dict[str, Any] | None:
         for index, line in enumerate(lines):
             if not invoice_label.search(line):
                 continue
+            has_eway_column = bool(re.search(r"\b(?:e[\s-]*)?Way\s+Bill\b", line, re.I))
             for value_line in lines[index + 1:index + 13]:
-                dated_value = re.search(
-                    r"\b(?P<number>[A-Z0-9][A-Z0-9/-]*)\s+(?P<date>\d{1,2}[-/](?:\d{1,2}|[A-Za-z]{3,9})[-/]\d{2,4})\b",
-                    value_line,
-                    re.I,
+                pair_number, pair_date = _extract_dated_invoice_pair(
+                    value_line, allow_eway_before_date=has_eway_column,
                 )
-                if dated_value:
-                    if not invoice_number or invoice_number.casefold() in {"dated", "date", "e-way", "bill"}:
-                        invoice_number = dated_value.group("number")
-                    if invoice_date is None:
-                        invoice_date = _cell_date(dated_value.group("date"))
+                if pair_number:
+                    if not invoice_number:
+                        invoice_number = pair_number
+                    if invoice_date is None and pair_date is not None:
+                        invoice_date = pair_date
                     if invoice_number and invoice_date:
                         break
                 if invoice_date is None:
@@ -1789,7 +2068,7 @@ def _pdf_header(text: str) -> dict[str, Any] | None:
                         invoice_date = _cell_date(date_value.group())
                 if not invoice_number:
                     number_value = re.fullmatch(r"\s*([A-Z0-9][A-Z0-9/-]*)\s*", value_line)
-                    if number_value and any(character.isdigit() for character in number_value.group(1)):
+                    if number_value and _valid_invoice_number(number_value.group(1)):
                         invoice_number = number_value.group(1)
             if invoice_number and invoice_date:
                 break
@@ -1807,23 +2086,18 @@ def _pdf_header(text: str) -> dict[str, Any] | None:
                 ),
                 min(len(lines), invoice_marker + 12),
             )
-            header_date_pattern = re.compile(
-                r"\b(?P<number>[A-Z0-9][A-Z0-9/-]*)\s+"
-                r"(?P<date>\d{1,2}[-/](?:\d{1,2}|[A-Za-z]{3,9})[-/]\d{2,4})\b",
-                re.I,
-            )
             for value_line in lines[invoice_marker + 1:header_end]:
-                match = header_date_pattern.search(value_line)
-                if not match or not any(character.isdigit() for character in match.group("number")):
+                pair_number, pair_date = _extract_dated_invoice_pair(value_line)
+                if not pair_number:
                     continue
                 if not invoice_number:
-                    invoice_number = match.group("number")
-                if invoice_date is None:
-                    invoice_date = _cell_date(match.group("date"))
+                    invoice_number = pair_number
+                if invoice_date is None and pair_date is not None:
+                    invoice_date = pair_date
                 if invoice_number and invoice_date:
                     break
 
-    gstins = list(dict.fromkeys(match.upper() for match in _PDF_GSTIN.findall(text)))
+    gstins = _extract_pdf_gstins(text)
     if gstins:
         seller_gstin = gstins[0]
     if len(gstins) > 1:
@@ -1833,7 +2107,7 @@ def _pdf_header(text: str) -> dict[str, Any] | None:
     for line in lines:
         legal_names.extend(
             " ".join(match.group(1).split())
-            for match in re.finditer(r"\bLegal\s+Name\s*:\s*(.+?)(?=\s{2,}|$)", line, re.I)
+            for match in re.finditer(r"\bLegal\s+Name\s*:\s*(.+?)(?=\s{2,}|\s+\bLegal\s+Name\s*:|$)", line, re.I)
             if match.group(1).strip()
         )
     legal_names = list(dict.fromkeys(legal_names))
@@ -1895,48 +2169,87 @@ def _pdf_header(text: str) -> dict[str, Any] | None:
             if consignee_name:
                 buyer_name = consignee_name
 
-    for index, line in enumerate(lines):
-        if not re.search(r"\bBilled\s+to\s*:|\bBuyer\s*\(\s*Bill\s+to\s*\)", line, re.I):
-            continue
-        first_column = _pdf_first_column(line)
-        inline_match = re.search(r"\bBilled\s+to\s*:\s*(.*)$", first_column, re.I)
-        buyer_name = (inline_match.group(1).strip() if inline_match else "")
-        party_lines = lines[index + 1:min(index + 12, len(lines))]
-        if not buyer_name:
-            buyer_name = next(
-                (
-                    candidate for party_line in party_lines
-                    if (candidate := _pdf_first_column(party_line))
-                    and not re.search(r"\b(?:GSTIN|State Name|Code|Place of Supply)\b", candidate, re.I)
-                ),
-                "",
-            )
-        for party_line in party_lines:
-            gstin_match = re.search(r"\bGSTIN\s*/\s*UIN\s*:\s*([A-Z0-9]{15})\b", party_line, re.I)
-            if gstin_match and not buyer_gstin:
-                buyer_gstin = gstin_match.group(1).upper()
-                break
-        break
+    if not buyer_name:
+        for index, line in enumerate(lines):
+            if not re.search(r"\bBilled\s+to\s*:|\bBuyer\s*\(\s*Bill\s+to\s*\)|\bConsignee\s*/?\s*Buyer\b|\bBuyer\s*:|\bBILL\s+TO\s+PARTY\b|\bBILL\s+TO\b|\bDetails\s+Of\s+Receiver\b|\(\s*billed\s+to\s*\)", line, re.I):
+                continue
+            first_column = _pdf_first_column(line)
+            inline_match = re.search(r"\b(?:Billed\s+to|Buyer)\s*:\s*(.*)$", first_column, re.I)
+            buyer_name = (inline_match.group(1).strip() if inline_match else "")
+            if buyer_name:
+                buyer_name = re.split(r"\s+(?:Invoice|Bill)\s*(?:Serial\s+Number|No\.?|Number|#)\b", buyer_name, maxsplit=1, flags=re.I)[0].strip()
+            party_lines = lines[index + 1:min(index + 12, len(lines))]
+            if not buyer_name:
+                buyer_name = next(
+                    (
+                        re.sub(r"^Name\s*:\s*", "", trimmed, flags=re.I).strip()
+                        for party_line in party_lines
+                        if (candidate := _pdf_first_column(party_line))
+                        and (trimmed := re.split(r"\s+(?:Book|Challan|Order|Invoice|Despatch|LR/GR|Doc\.?|EWB)\b", candidate, maxsplit=1, flags=re.I)[0].strip())
+                        and not re.search(r"\b(?:GSTIN|GST\s*-|GST\s+NO|ZONAL\s+BRANCH|PAN|Address|State\s*:|State\s+Name|State\s+Code|Code|Place of Supply|NOVEMBER\s+\d+|OCTOBER\s+\d+)\b", trimmed, re.I)
+                    ),
+                    "",
+                )
+            for party_line in party_lines:
+                gstin_match = _PDF_GSTIN.search(party_line)
+                if gstin_match and not buyer_gstin:
+                    buyer_gstin = gstin_match.group(0).upper()
+                    break
+            break
+    if not buyer_name and buyer_gstin:
+        buyer_gstin_idx = next(
+            (i for i in range(len(lines) - 1, -1, -1) if buyer_gstin in _extract_pdf_gstins(lines[i])),
+            None,
+        )
+        if buyer_gstin_idx is not None:
+            for prev_line in reversed(lines[max(0, buyer_gstin_idx - 4):buyer_gstin_idx]):
+                candidate = _pdf_first_column(_clean_pdf_line(prev_line))
+                if (
+                    candidate
+                    and len(re.findall(r"[A-Za-z]", candidate)) >= 4
+                    and candidate.casefold() != seller_name.casefold()
+                    and not _SELLER_SKIP_RE.search(candidate)
+                    and not _SELLER_ADDRESS_RE.search(candidate)
+                    and not re.search(r"\b(?:State\s+Name|Motor\s+Vehicle|Terms\s+of|Consignee|Buyer)\b", candidate, re.I)
+                ):
+                    buyer_name = candidate
+                    break
     for line in lines:
         place_match = re.search(r"\bPlace\s+of\s+Supply\s*:\s*(.+)$", line, re.I)
-        if place_match:
+        if place_match and not place_of_supply:
             candidate = _pdf_first_column(place_match.group(1))
             if candidate and not re.search(r"\bBill\s+To\b", candidate, re.I):
                 place_of_supply = candidate
-                break
+        hsn_match = re.search(r"\bHSN\s*[:.\-]+\s*(\d{4,12})\b", line, re.I)
+        if hsn_match and not header_hsn:
+            header_hsn = hsn_match.group(1)
+        if place_of_supply and header_hsn:
+            break
+
+    first_gstin_index = next(
+        (i for i, line in enumerate(lines) if _extract_pdf_gstins(line)),
+        len(lines),
+    )
+    first_buyer_index = next(
+        (
+            i for i in range(invoice_marker + 1, len(lines))
+            if re.search(r"\b(?:Consignee(?:\s*/?\s*Buyer)?|Buyer|Billed\s+to|BILL\s+TO)\b", lines[i], re.I)
+        ),
+        len(lines),
+    )
     if not seller_name and invoice_marker + 1 < len(lines):
-        first_gstin_index = next(
-            (i for i, line in enumerate(lines) if _PDF_GSTIN.search(line)),
-            len(lines),
-        )
-        for line in lines[invoice_marker + 1:first_gstin_index]:
-            supplier_label = re.search(r"\bInvoice\s*(?:No\.?|Number|#)", line, re.I)
+        header_limit = min(first_gstin_index, first_buyer_index)
+        for line in lines[invoice_marker + 1:header_limit]:
+            supplier_label = re.search(r"(?<!way\s)\b(?:Invoice|Bill)\s*(?:No\.?|Number|#)", line, re.I)
             if supplier_label:
                 candidate = _pdf_first_column(line[:supplier_label.start()])
-                if candidate and not re.search(r"\b(?:TAX\s+)?INVOICE\b", candidate, re.I):
+                if candidate and not _SELLER_SKIP_RE.search(candidate):
                     seller_name = candidate
                     break
-        seller_search_end = first_gstin_index if first_gstin_index > invoice_marker else min(len(lines), invoice_marker + 12)
+        seller_search_end = min(
+            first_gstin_index if first_gstin_index > invoice_marker else min(len(lines), invoice_marker + 12),
+            first_buyer_index,
+        )
         seller_parts: list[str] = []
         for line in lines[invoice_marker + 1:seller_search_end] if not seller_name else []:
             cells = [cell.strip() for cell in re.split(r"\s{2,}", line.strip()) if cell.strip()]
@@ -1947,23 +2260,78 @@ def _pdf_header(text: str) -> dict[str, Any] | None:
                 candidate
                 and candidate == candidate.upper()
                 and not re.search(r"\d", candidate)
-                and not re.search(
-                    r"\b(?:ORIGINAL|INVOICE|DATED|TRANSPORT|PLACE OF SUPPLY|GSTIN|PAN|IRN|E-WAY|DELIVERY NOTE|MODE/TERMS|ACK|DOCUMENT TYPE|SUPPLY TYPE)\b",
-                    candidate,
-                    re.I,
-                )
+                and not _SELLER_SKIP_RE.search(candidate)
             ):
                 seller_parts.append(candidate)
+            elif seller_parts and re.search(r"\b(?:Invoice|Bill)\s*(?:No\.?|Number|#)", candidate, re.I):
+                continue
             elif seller_parts:
                 break
         if seller_parts:
             seller_name = " ".join(seller_parts[:2])
-    if not seller_name:
-        for line in lines:
-            declaration_seller = re.search(r"\bfor\s+(M\s*/\s*S\s+.+?)(?:\s{2,}|$)", line, re.I)
-            if declaration_seller:
-                seller_name = " ".join(declaration_seller.group(1).split())
+    if not seller_name and first_gstin_index < len(lines):
+        window_start = max(0, first_gstin_index - 5)
+        for line in reversed(lines[window_start:first_gstin_index]):
+            cells = [cell.strip() for cell in re.split(r"\s{2,}", line.strip()) if cell.strip()]
+            candidate = cells[0] if cells else ""
+            if len(cells) > 1 and all(cell == cell.upper() and not re.search(r"\d", cell) for cell in cells):
+                candidate = " ".join(cells)
+            if (
+                candidate
+                and candidate == candidate.upper()
+                and not re.search(r"\d", candidate)
+                and not _SELLER_SKIP_RE.search(candidate)
+            ):
+                seller_name = candidate
                 break
+    declaration_name = ""
+    for line_idx, line in enumerate(lines):
+        declaration_seller = re.search(
+            r"(?:\bAuthorised\s+Signatory\s+For|\bfor)\s+((?:M\s*/\s*S\s+)?[A-Z][A-Z0-9&.,'/\-\s]{2,60}?)(?:\s{2,}|$)",
+            line,
+            re.I,
+        )
+        candidate = ""
+        if declaration_seller:
+            candidate = " ".join(declaration_seller.group(1).split()).strip(" .:-")
+        elif re.search(r"\bAuthorised\s+Signatory\s+For\s*$", line, re.I) and line_idx + 1 < len(lines):
+            next_cells = [c.strip() for c in re.split(r"\s{2,}", lines[line_idx + 1].strip()) if c.strip()]
+            candidate = next_cells[-1] if next_cells else ""
+        if (
+            candidate
+            and (candidate.upper().startswith("M/S") or candidate == candidate.upper() or "authoris" in line.casefold() or "declaration" in text.casefold())
+            and not _DECL_SELLER_SKIP_RE.search(candidate)
+        ):
+            declaration_name = candidate
+            break
+    if not seller_name and declaration_name:
+        seller_name = declaration_name
+    elif not seller_name and invoice_marker + 1 < len(lines):
+        fallback_end = min(first_gstin_index, first_buyer_index, invoice_marker + 8)
+        for line in lines[invoice_marker + 1:fallback_end]:
+            cleaned_cells = [
+                re.sub(r"^[~=|•—–\-*·.:\s]+|[~=|•—–\-*·.:\s]+$", "", cell).strip()
+                for cell in re.split(r"\s{2,}", _clean_pdf_line(line).strip())
+            ]
+            for candidate in cleaned_cells:
+                if (
+                    candidate
+                    and len(re.findall(r"[A-Za-z]", candidate)) >= 4
+                    and not candidate.startswith("(")
+                    and not _SELLER_SKIP_RE.search(candidate)
+                    and not _SELLER_ADDRESS_RE.search(candidate)
+                ):
+                    seller_name = candidate
+                    break
+            if seller_name:
+                break
+    elif (
+        seller_name
+        and declaration_name
+        and len(declaration_name) < len(seller_name)
+        and seller_name.casefold().startswith(declaration_name.casefold() + " ")
+    ):
+        seller_name = declaration_name
     return {
         "number": invoice_number,
         "date": invoice_date,
@@ -1972,6 +2340,7 @@ def _pdf_header(text: str) -> dict[str, Any] | None:
         "buyer_name": buyer_name,
         "buyer_gstin": buyer_gstin,
         "place_of_supply": place_of_supply,
+        "header_hsn": header_hsn,
     }
 
 
@@ -1981,14 +2350,37 @@ def _pdf_amount(value: str) -> Decimal:
 
 def _pdf_summary(
     pages: list[str], expected_quantity: Decimal | None = None,
-) -> tuple[Decimal, dict[str, Decimal], Decimal | None, Decimal | None, Decimal | None, bool]:
+) -> tuple[Decimal, dict[str, Decimal], Decimal | None, Decimal | None, Decimal | None, bool, bool]:
     discount = Decimal("0")
     taxes: dict[str, Decimal] = {}
     printed_rounding: Decimal | None = None
+    rounding_sign_ambiguous = False
     grand_total: Decimal | None = None
     grand_quantity: Decimal | None = None
-    lines = [line.replace("|", " ") for line in "\n".join(pages).splitlines()]
+    lines = [_clean_pdf_line(line) for line in "\n".join(pages).splitlines()]
     for line in lines:
+        inline_bill_match = re.search(
+            rf"\bBill\s+Amount\b(?!\s+in\s+words)\s*[:.\-]?\s*(?:{_PDF_CURRENCY}\s*)*({_PDF_MONEY})\b",
+            line,
+            re.I,
+        )
+        inline_tax_matches = list(
+            re.finditer(
+                rf"(?<!\+)(?:Input|Output)?\s*\b(IGST|CGST|SGST|SCST|CESS|VAT|TCS)\b(?!\s*\+)\s*"
+                rf"(?:@?\s*\d+(?:\.\d+)?\s*%\s*)?(?:[:.\-]\s*)?(?:{_PDF_CURRENCY}\s*)*({_PDF_MONEY})(?!\s*%)",
+                line,
+                re.I,
+            )
+        )
+        if inline_bill_match or len(inline_tax_matches) >= 2:
+            for tax_m in inline_tax_matches:
+                tax_name = tax_m.group(1).casefold()
+                if tax_name == "scst":
+                    tax_name = "sgst"
+                taxes[tax_name] = taxes.get(tax_name, Decimal("0")) + _pdf_amount(tax_m.group(2))
+            if inline_bill_match:
+                grand_total = _pdf_amount(inline_bill_match.group(1))
+            continue
         amount_match = re.search(rf"({_PDF_MONEY})\s*$", line)
         if not amount_match:
             continue
@@ -1997,24 +2389,39 @@ def _pdf_summary(
         if discount_match:
             discount += amount
             continue
-        tax_match = re.search(r"\b(?:Less|Add)\s*:\s*(IGST|CGST|SGST|CESS|VAT|TCS)\b", line, re.I)
+        tax_match = re.search(r"\b(?:Less|Add)\s*:?\s*(IGST|CGST|SGST|CESS|VAT|TCS)\b", line, re.I)
         if tax_match:
             tax_name = tax_match.group(1).casefold()
             taxes[tax_name] = taxes.get(tax_name, Decimal("0")) + amount
             continue
-        round_match = re.search(r"\b(Add|Less)\s*:\s*Rounded\s*Off\b.*?(\(-\)|\(\+\))?", line, re.I)
+        round_match = re.search(
+            r"\b(Add\s*/\s*Less|Add|Less)\s*:?\s*(?:Rou?nd(?:ed)?\s*Off|Roudoff|Roundoff)\b.*?(\(-\)|\(\+\))?",
+            line,
+            re.I,
+        )
+        if not round_match:
+            round_match = re.search(
+                rf"\b(?:Rou?nd(?:ed)?\s*Off|Roudoff|Roundoff)\b\s*[:.\-]?\s*(\(-\)|\(\+\))?\s*(?:{_PDF_CURRENCY}\s*)*-?{_PDF_MONEY}\s*$",
+                line,
+                re.I,
+            )
         if not round_match:
             round_match = re.search(r"\bRO\s+(\(?-?\)?\s*" + _PDF_MONEY + r")\s*$", line, re.I)
         if round_match:
-            negative = (
+            has_less_only = (
                 round_match.lastindex is not None
                 and round_match.lastindex >= 1
-                and (
-                    round_match.group(1).casefold() == "less"
-                    or (round_match.lastindex >= 2 and round_match.group(2) == "(-)")
-                )
-            ) or (round_match.lastindex == 1 and "-" in round_match.group(1))
-            printed_rounding = -amount if negative else amount
+                and round_match.group(1)
+                and round_match.group(1).casefold() == "less"
+            )
+            has_neg_marker = (
+                "(-)" in line
+                or bool(re.search(rf"-\s*{_PDF_MONEY}\s*$", line))
+                or (round_match.lastindex == 1 and round_match.group(1) and "-" in round_match.group(1) and "/" not in round_match.group(1))
+            )
+            has_add_less = bool(round_match.lastindex and round_match.group(1) and "/" in round_match.group(1))
+            rounding_sign_ambiguous = has_add_less and not has_neg_marker and "(+)" not in line
+            printed_rounding = -amount if (has_less_only or has_neg_marker) else amount
             continue
         total_match = re.search(r"\bGrand\s+Total\b", line, re.I)
         if total_match:
@@ -2023,17 +2430,22 @@ def _pdf_summary(
             if quantity_match:
                 grand_quantity = Decimal(quantity_match.group(1).replace(",", ""))
             continue
-        invoice_total_match = re.search(r"\bTotal\s+Invoice\s+(?:Amount|Value\s*\(\s*in\s+figures\s*\))\s*[:.]?\s*(?:Rs\.?\s*)?(?:₹\s*)?([-\d,]+(?:\.\d{1,3})?)\s*$", line, re.I)
+        invoice_total_match = re.search(
+            r"\b(?:Total\s+Invoice\s+(?:Amount|Value\s*\(\s*in\s+figures\s*\))|Total\s+Amount\s+Including\s+Tax(?:\s*\([^)]*\))?|Invoice\s+Value|Invoice\s+Total)\s*[:.]?\s*"
+            + rf"(?:{_PDF_CURRENCY}\s*)*([-\d,]+(?:\.\d{{1,3}})?)\s*$",
+            line,
+            re.I,
+        )
         if invoice_total_match:
             grand_total = _pdf_amount(invoice_total_match.group(1).lstrip("-"))
             continue
-        simple_tax_match = re.match(r"\s*(IGST|CGST|SGST|CESS|VAT|TCS)\s+", line, re.I)
+        simple_tax_match = re.match(r"^\s*(?:\d\s+)?(?:(?:Input|Output)\s+)?(IGST|CGST|SGST|CESS|VAT|TCS)(?:\s+|@)", line, re.I)
         if simple_tax_match:
             tax_name = simple_tax_match.group(1).casefold()
             taxes[tax_name] = taxes.get(tax_name, Decimal("0")) + amount
             continue
         tally_total_match = re.match(
-            rf"\s*Total\s+({_PDF_NUMBER})\s+[A-Z][A-Z.]*\s+(?:Rs\.?\s*)?(?:₹|\(cid:\d+\))?\s*{_PDF_MONEY}\s*$",
+            rf"^\s*Total\s+({_PDF_NUMBER})(?:\s*[A-Z][A-Z.]*)?\s+(?:{_PDF_CURRENCY}\s*)*{_PDF_MONEY}\s*$",
             line,
             re.I,
         )
@@ -2043,7 +2455,10 @@ def _pdf_summary(
 
     inferred_grand_total = False
     if grand_total is None and expected_quantity is not None:
-        item_patterns = (_PDF_ITEM, _PDF_TALLY_ITEM_LIST_PRICE, _PDF_TALLY_ITEM, _PDF_TALLY_ITEM_NO_HSN)
+        item_patterns = (
+            _PDF_ITEM, _PDF_TALLY_ITEM_LIST_PRICE, _PDF_TALLY_ITEM,
+            _PDF_TALLY_ITEM_NO_HSN, _PDF_BOX_QTY_ITEM, _PDF_PACK_PCS_ITEM, _PDF_PACK_PCS_MTS_ITEM,
+        )
         total_quantity_pattern = re.compile(
             rf"(?<![\d.,])(?P<quantity>{_PDF_NUMBER})\s*(?P<unit>[A-Z][A-Z.]*)\b",
             re.I,
@@ -2061,7 +2476,169 @@ def _pdf_summary(
                 grand_quantity = quantity
                 inferred_grand_total = True
                 break
-    return discount, taxes, printed_rounding, grand_total, grand_quantity, inferred_grand_total
+    return discount, taxes, printed_rounding, grand_total, grand_quantity, inferred_grand_total, rounding_sign_ambiguous
+
+
+_WORDS_UNITS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+    "seventeen": 17, "eighteen": 18, "nineteen": 19,
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_WORDS_SCALES = {"hundred": 100, "thousand": 1000, "lakh": 100000, "lac": 100000, "crore": 10000000}
+
+
+def _parse_indian_words_amount(words: str) -> Decimal | None:
+    cleaned = re.sub(r"[-/,]", " ", words.casefold())
+    cleaned = re.sub(r"\b(?:rupees|only|and|inr|rs)\b", " ", cleaned)
+    tokens = [tok for tok in cleaned.split() if tok]
+    if not tokens:
+        return None
+    total = 0
+    current = 0
+    matched_any = False
+    for tok in tokens:
+        if tok in _WORDS_UNITS:
+            current += _WORDS_UNITS[tok]
+            matched_any = True
+        elif tok == "hundred":
+            current = (current or 1) * 100
+            matched_any = True
+        elif tok in _WORDS_SCALES:
+            total += (current or 1) * _WORDS_SCALES[tok]
+            current = 0
+            matched_any = True
+        else:
+            return None
+    if not matched_any:
+        return None
+    return Decimal(total + current).quantize(CENT)
+
+
+def _pdf_amount_from_words(pages: list[str]) -> Decimal | None:
+    lines = [_clean_pdf_line(line) for line in "\n".join(pages).splitlines()]
+    for index, line in enumerate(lines):
+        if re.search(r"\bTax\s+Amount\s*\(", line, re.I):
+            continue
+        is_bill_words_label = bool(re.search(r"\b(?:Bill\s+Amount|Amount\s+Chargeable)\s*(?:\(\s*in\s+words\s*\)|in\s+words)\b", line, re.I))
+        inline = re.search(r"(?:Rs\.?|INR)\s+([A-Za-z][A-Za-z\s-]+?)\s+Only\b", line, re.I)
+        if inline:
+            parsed = _parse_indian_words_amount(inline.group(1))
+            if parsed and parsed > 0:
+                return parsed
+        if is_bill_words_label:
+            for probe in lines[index + 1:index + 3]:
+                m = re.search(r"(?:Rs\.?|INR)\s+([A-Za-z][A-Za-z\s-]+?)\s+Only\b", probe, re.I)
+                if m:
+                    parsed = _parse_indian_words_amount(m.group(1))
+                    if parsed and parsed > 0:
+                        return parsed
+    return None
+
+
+def _pdf_summary_tax_boxes(pages: list[str]) -> list[tuple[Decimal, Decimal, Decimal]]:
+    """Extract (tax_rate, taxable_amount, tax_amount) rows from summary tax tables."""
+    lines = [_clean_pdf_line(line) for line in "\n".join(pages).splitlines()]
+    out: list[tuple[Decimal, Decimal, Decimal]] = []
+    row_re = re.compile(
+        rf"^\s*(\d{{1,2}}(?:\.\d{{1,2}})?)\s+({_PDF_MONEY})\s+({_PDF_MONEY})\b",
+    )
+    for index, line in enumerate(lines):
+        if not re.search(r"\bTxbl\b.*\bTax\s*Amt\b", line, re.I):
+            continue
+        for probe in lines[index + 1:index + 4]:
+            m = row_re.match(probe)
+            if not m:
+                continue
+            rate = Decimal(m.group(1))
+            taxable = _pdf_amount(m.group(2))
+            tax_amt = _pdf_amount(m.group(3))
+            if Decimal("0") < rate <= Decimal("40") and taxable > 0 and tax_amt > 0:
+                if abs(taxable * rate / Decimal("100") - tax_amt) <= max(Decimal("0.50"), taxable * Decimal("0.001")):
+                    out.append((rate, taxable, tax_amt))
+    return out
+
+
+def _pdf_service_rows_from_text(page_text: str) -> list[dict[str, str]]:
+    """Fallback service/summary row parser for OCR text and scanned invoices without table objects."""
+    out: list[dict[str, str]] = []
+    lines = [_clean_pdf_line(line) for line in page_text.splitlines()]
+    summary_row_re = re.compile(
+        rf"^\s*\d{{1,3}}\s+(?P<desc>.+?)\s+(?P<taxable>{_PDF_MONEY})\s+"
+        rf"\d+(?:\.\d+)?\s*%\s+(?P<cgst>{_PDF_MONEY})\s+"
+        rf"\d+(?:\.\d+)?\s*%\s+(?P<sgst>{_PDF_MONEY})\s+"
+        rf"(?:{_PDF_CURRENCY}\s*)*(?P<total>{_PDF_MONEY})\s*$",
+        re.I,
+    )
+    sac_row_re = re.compile(rf"(?P<sac>\d{{6,8}})\s+(?:Yes|No)\s+(?P<taxable>{_PDF_MONEY})(?P<rest>.*)$", re.I)
+
+    for index, line in enumerate(lines):
+        m = summary_row_re.match(line)
+        if m:
+            taxable_val = _pdf_amount(m.group("taxable"))
+            desc = " ".join(m.group("desc").split())
+            if taxable_val > 0 and desc and not re.fullmatch(r"(?:sub\s+|grand\s+)?total", desc, re.I):
+                out.append({
+                    "description": desc,
+                    "taxable": str(taxable_val),
+                    "cgst": str(_pdf_amount(m.group("cgst"))),
+                    "sgst": str(_pdf_amount(m.group("sgst"))),
+                    "total": str(_pdf_amount(m.group("total"))),
+                })
+            continue
+        sac_match = sac_row_re.search(line)
+        if sac_match:
+            taxable_val = _pdf_amount(sac_match.group("taxable"))
+            if taxable_val <= 0:
+                continue
+            desc = " ".join(line[:sac_match.start()].split())
+            if not desc and index > 0:
+                desc = " ".join(lines[index - 1].split())
+            nums = [n.replace(",", "") for n in re.findall(rf"(?<!\d){_PDF_MONEY}(?!\d)", sac_match.group("rest"))]
+            if len(nums) < 4 and index + 1 < len(lines):
+                nums.extend(n.replace(",", "") for n in re.findall(rf"(?<!\d){_PDF_MONEY}(?!\d)", lines[index + 1]))
+            record: dict[str, str] = {"description": desc or f"SAC {sac_match.group('sac')}", "taxable": str(taxable_val)}
+            if nums:
+                total_val = _pdf_amount(nums[-1])
+                tax_diff = total_val - taxable_val
+                if tax_diff > 0 and len(nums) >= 4:
+                    igst_cand = _pdf_amount(nums[-2])
+                    cgst_cand = _pdf_amount(nums[-4]) if len(nums) >= 5 else Decimal("0")
+                    sgst_cand = _pdf_amount(nums[-6]) if len(nums) >= 7 else (_pdf_amount(nums[0]) if len(nums) == 5 else Decimal("0"))
+                    if abs(igst_cand - tax_diff) <= Decimal("0.05") and igst_cand > 0:
+                        record["igst"] = str(igst_cand)
+                    elif abs((cgst_cand + sgst_cand) - tax_diff) <= Decimal("0.05"):
+                        record["cgst"] = str(cgst_cand)
+                        record["sgst"] = str(sgst_cand)
+                record["total"] = str(total_val)
+            out.append(record)
+    return out
+
+
+def _is_eway_bill_page(page_text: str) -> bool:
+    """Return whether a PDF/OCR page is a standalone e-Way Bill (not a Tax Invoice)."""
+    lines = [line.strip() for line in page_text.splitlines() if line.strip()]
+    if not lines:
+        return False
+    header_probe = re.sub(r"\bDocument\s+Type\s*[:.\-]*\s*(?:Tax\s+)?Invoice\b", "", page_text, flags=re.I)
+    header_probe = re.sub(r"\be[\s-]*Way\s+Bill(?:\s*(?:No\.?|Number|#))?\b", "", header_probe, flags=re.I)
+    has_invoice_header = bool(
+        re.search(r"\b(?:Tax\s+Invoice|e-Tax\s+Invoice|Invoice\s+(?:Serial\s+Number|No\.?|Number|#)|Bill\s+No\.?)\b", header_probe, re.I)
+    )
+    if has_invoice_header:
+        return False
+    top_title = any(re.fullmatch(r"e[\s-]*Way\s+Bill(?:\s+System|\s+Slip)?", line, re.I) for line in lines[:8])
+    has_eway_fields = bool(
+        re.search(r"\bE[\s-]*Way\s+Bill\s*(?:No\.?|Number)\b", page_text, re.I)
+        and (
+            re.search(r"\bE[\s-]*Way\s+Bill\s+Date\b", page_text, re.I)
+            or (
+                re.search(r"\bPart\s*-\s*A\b", page_text, re.I)
+                and re.search(r"\bPart\s*-\s*B\b|\bGSTIN\s+of\s+Supplier\b|\bReason\s+for\s+Transportation\b", page_text, re.I)
+            )
+        )
+    )
+    return top_title or has_eway_fields
 
 
 def parse_invoice_pdf_pages(
@@ -2079,7 +2656,11 @@ def parse_invoice_pdf_pages(
         raise DocumentError(422, "The PDF contains too much text to import at once; split it into smaller files.")
 
     groups: list[tuple[dict[str, Any], list[str], list[dict[str, str]]]] = []
+    skipped_eway_pages = 0
     for page_index, page_text in enumerate(pages):
+        if _is_eway_bill_page(page_text):
+            skipped_eway_pages += 1
+            continue
         page_services = service_rows[page_index] if service_rows and page_index < len(service_rows) else []
         header = _pdf_header(page_text)
         if header is None:
@@ -2099,6 +2680,8 @@ def parse_invoice_pdf_pages(
             header["key"] = key
             groups.append((header, [page_text], list(page_services)))
     if not groups:
+        if skipped_eway_pages:
+            raise DocumentError(422, "Only e-Way Bill pages were found in this PDF; upload a Tax Invoice PDF to import.")
         raise DocumentError(422, "This text-based PDF does not contain a supported tax-invoice layout.")
     if len(groups) > MAX_VOUCHERS:
         raise DocumentError(422, f"The PDF has more than {MAX_VOUCHERS} invoices; split the file.")
@@ -2115,27 +2698,80 @@ def parse_invoice_pdf_pages(
         item_numbers: list[int] = []
         errors: list[str] = []
         for page_number, page_text in enumerate(group_pages, start=1):
-            for line in page_text.splitlines():
-                normalized_line = line.replace("|", " ")
+            for line in _merge_wrapped_invoice_lines(page_text):
+                normalized_line = re.sub(r"(\d)\.(\d{3}\.\d{2,3})\b", r"\1,\2", _clean_pdf_line(line).replace("[", " ").replace("]", " "))
                 match = (
                     _PDF_ITEM.match(normalized_line)
                     or _PDF_TALLY_ITEM_LIST_PRICE.match(normalized_line)
                     or _PDF_TALLY_ITEM.match(normalized_line)
                     or _PDF_TALLY_ITEM_NO_HSN.match(normalized_line)
+                    or _PDF_BOX_QTY_ITEM.match(normalized_line)
+                    or _PDF_NET_RATE_TAX_ITEM.match(normalized_line)
                 )
+                lancer_mode = False
+                pack_pcs_mode = False
+                pcs_mts_mode = False
+                tally_ocr_mode = False
+                if match is None:
+                    match = _PDF_LANCER_FOOTWEAR_ITEM.match(normalized_line)
+                    lancer_mode = match is not None
+                if match is None:
+                    match = _PDF_PACK_PCS_ITEM.match(normalized_line)
+                    pack_pcs_mode = match is not None
+                if match is None:
+                    match = _PDF_PACK_PCS_MTS_ITEM.match(normalized_line)
+                    pcs_mts_mode = match is not None
+                if match is None:
+                    match = _PDF_TALLY_ITEM_LIST_PRICE_OCR.match(normalized_line)
+                    tally_ocr_mode = match is not None
                 if not match:
                     continue
                 try:
-                    quantity = _template_amount(match.group("quantity"), page_number, "Quantity", places=4)
                     price = _template_amount(match.group("price"), page_number, "Price", places=4)
                     amount = _template_amount(match.group("amount"), page_number, "Amount", round_extra=True)
+                    if pcs_mts_mode:
+                        pcs_qty = _template_amount(match.group("pcs"), page_number, "Quantity", places=4)
+                        mts_qty = _template_amount(match.group("mts"), page_number, "Quantity", places=4)
+                        if pcs_qty > 0 and abs(pcs_qty * price - amount) <= max(Decimal("1.00"), amount * Decimal("0.01")):
+                            quantity, unit_raw = pcs_qty, "Pcs"
+                        elif mts_qty > 0 and abs(mts_qty * price - amount) <= max(Decimal("1.00"), amount * Decimal("0.01")):
+                            quantity, unit_raw = mts_qty, "Mts"
+                        else:
+                            continue
+                    else:
+                        quantity = _template_amount(match.group("quantity"), page_number, "Quantity", places=4)
+                        if tally_ocr_mode and not match.group("number"):
+                            if quantity <= 0 or price <= 0 or abs(quantity * price - amount) > max(Decimal("1.00"), amount * Decimal("0.01")):
+                                continue
+                        if lancer_mode:
+                            unit_raw = "PRS"
+                        elif pack_pcs_mode:
+                            if quantity <= 0 or abs(quantity * price - amount) > max(Decimal("1.00"), amount * Decimal("0.01")):
+                                continue
+                            unit_raw = "Pcs"
+                        else:
+                            unit_raw = match.group("unit")
                 except (ValueError, InvalidOperation) as exc:
                     errors.append(str(exc) if isinstance(exc, ValueError) else f"Page {page_number}: an item amount is not a number.")
                     continue
-                unit = match.group("unit").rstrip(".")
+                unit = unit_raw.rstrip(".")
                 if unit.casefold() in {"pc", "pcs", "piece", "pieces"}:
                     unit = "Pcs"
-                item_numbers.append(int(match.group("number")))
+                item_numbers.append(int(match.group("number")) if match.groupdict().get("number") else len(inventory) + 1)
+                hsn_val = match.groupdict().get("hsn") or (header.get("header_hsn", "") if (pack_pcs_mode or pcs_mts_mode) else "")
+                raw_tax_rate = match.groupdict().get("tax_rate")
+                raw_taxable = match.groupdict().get("taxable")
+                raw_amount = match.group("amount")
+                if raw_taxable:
+                    taxable_amt = _template_amount(raw_taxable, page_number, "Taxable Amount", round_extra=True)
+                    amount_decimals = len(raw_amount.split(".")[1]) if "." in raw_amount else 0
+                    taxable_decimals = len(raw_taxable.split(".")[1]) if "." in raw_taxable else 0
+                    if amount_decimals < 2 and taxable_decimals == 2 and abs(taxable_amt - amount) <= Decimal("0.10"):
+                        amount = taxable_amt
+                gst_rate_val = (
+                    _template_amount(raw_tax_rate, page_number, "GST Rate")
+                    if raw_tax_rate else None
+                )
                 inventory.append(InventoryLine(
                     stock_item=" ".join(match.group("description").split()),
                     quantity=quantity,
@@ -2143,8 +2779,12 @@ def parse_invoice_pdf_pages(
                     rate=price,
                     amount=amount,
                     direction="",
-                    hsn_code=match.groupdict().get("hsn") or "",
+                    hsn_code=hsn_val,
+                    gst_rate=gst_rate_val,
                 ))
+        if not inventory and not group_services:
+            for page_text in group_pages:
+                group_services.extend(_pdf_service_rows_from_text(page_text))
         if not inventory and not group_services:
             raise DocumentError(422, f"Could not find supported item rows in invoice '{header['number']}'.")
         if item_numbers != list(range(1, len(item_numbers) + 1)):
@@ -2181,9 +2821,39 @@ def parse_invoice_pdf_pages(
             else sum((_pdf_amount(row["taxable"]) for row in group_services), Decimal("0"))
         )
         expected_quantity = sum((item.quantity for item in inventory), Decimal("0")) if inventory else None
-        discount, taxes, printed_rounding, grand_total, grand_quantity, inferred_grand_total = _pdf_summary(
+        discount, taxes, printed_rounding, grand_total, grand_quantity, inferred_grand_total, rounding_sign_ambiguous = _pdf_summary(
             group_pages, expected_quantity,
         )
+        tax_box_rows = _pdf_summary_tax_boxes(group_pages)
+        if len(tax_box_rows) == 1:
+            for item in inventory:
+                if item.gst_rate is None:
+                    item.gst_rate = tax_box_rows[0][0]
+        if not taxes and tax_box_rows and not group_services:
+            box_tax_total = sum((row[2] for row in tax_box_rows), Decimal("0"))
+            is_interstate = bool(
+                header["seller_gstin"]
+                and header["buyer_gstin"]
+                and header["seller_gstin"][:2] != header["buyer_gstin"][:2]
+            )
+            if is_interstate:
+                taxes = {"igst": box_tax_total}
+            else:
+                cgst = (box_tax_total / Decimal("2")).quantize(CENT, rounding=ROUND_HALF_UP)
+                taxes = {"cgst": cgst, "sgst": box_tax_total - cgst}
+        if not group_services:
+            words_total = _pdf_amount_from_words(group_pages)
+            if words_total is not None:
+                expected_no_round = gross - discount + sum(taxes.values(), Decimal("0"))
+                if (
+                    grand_total is None
+                    or (grand_total < gross and abs(words_total - expected_no_round) <= Decimal("1.00"))
+                    or (
+                        abs(grand_total - expected_no_round) > Decimal("1.00")
+                        and abs(words_total - expected_no_round) <= Decimal("1.00")
+                    )
+                ):
+                    grand_total = words_total
         if inferred_grand_total:
             out.warnings.append(
                 f"Invoice '{header['number']}' grand total could not be matched by its label and was inferred from another row with the same extracted quantity; verify it against the original."
@@ -2203,6 +2873,13 @@ def parse_invoice_pdf_pages(
         if printed_rounding is None:
             rounding = calculated_rounding if abs(calculated_rounding) <= Decimal("1.00") else Decimal("0")
         else:
+            if (
+                rounding_sign_ambiguous
+                and printed_rounding > 0
+                and abs(-printed_rounding - calculated_rounding) <= Decimal("0.02")
+                and abs(printed_rounding - calculated_rounding) > Decimal("0.02")
+            ):
+                printed_rounding = -printed_rounding
             rounding = printed_rounding
             if abs(rounding - calculated_rounding) > Decimal("0.02"):
                 errors.append("Invoice round-off does not reconcile with the item, discount, tax, and grand-total amounts.")
@@ -2310,6 +2987,21 @@ def _pdf_service_rows(tables: list[list[list[str | None]]]) -> list[dict[str, st
     return out
 
 
+def _page_needs_ocr(page: Any) -> bool:
+    non_ws = len(re.sub(r"\s+", "", page.extract_text() or ""))
+    if non_ws < 20:
+        return True
+    if non_ws < 500:
+        page_area = float((getattr(page, "width", 0) or 0) * (getattr(page, "height", 0) or 0))
+        images = getattr(page, "images", None) or []
+        if page_area > 0 and any(
+            float(im.get("width", 0) or 0) * float(im.get("height", 0) or 0) / page_area >= 0.25
+            for im in images
+        ):
+            return True
+    return False
+
+
 def pdf_requires_ocr(data: bytes) -> bool:
     """Return whether any invoice PDF page lacks enough embedded text to parse as a text PDF."""
     try:
@@ -2320,10 +3012,7 @@ def pdf_requires_ocr(data: bytes) -> bool:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
             if len(pdf.pages) > MAX_PDF_PAGES:
                 raise DocumentError(422, f"The PDF has more than {MAX_PDF_PAGES} pages; split it into smaller files.")
-            return any(
-                len(re.sub(r"\s+", "", page.extract_text() or "")) < 20
-                for page in pdf.pages
-            )
+            return any(_page_needs_ocr(page) for page in pdf.pages)
     except DocumentError:
         raise
     except Exception as exc:

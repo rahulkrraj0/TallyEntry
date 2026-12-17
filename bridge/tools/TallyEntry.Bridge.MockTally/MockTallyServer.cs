@@ -299,12 +299,13 @@ public sealed class MockTallyServer : IDisposable
                     else created++;
                 }
             }
-            foreach (var master in doc.Descendants().Where(e => e.Name.LocalName is "STOCKGROUP" or "STOCKCATEGORY"))
+            foreach (var master in doc.Descendants().Where(e => e.Name.LocalName is "STOCKGROUP" or "STOCKCATEGORY" or "STOCKITEM" or "GODOWN"))
             {
                 var element = master.Name.LocalName;
                 var action = (string?)master.Attribute("ACTION") ?? (string?)master.Attribute("Action") ?? "Create";
                 var name = master.Element("NAME")?.Value ?? (string?)master.Attribute("NAME") ?? "";
                 var parent = master.Element("PARENT")?.Value ?? "";
+                var baseUnits = master.Element("BASEUNITS")?.Value ?? "";
                 var rows = Masters.GetValueOrDefault(company)?.GetValueOrDefault(element);
                 var existing = rows?.FirstOrDefault(row => string.Equals(row.GetValueOrDefault("NAME"), name, StringComparison.OrdinalIgnoreCase));
                 if (action == "Create" && existing != null)
@@ -317,7 +318,12 @@ public sealed class MockTallyServer : IDisposable
                     errs.Add($"Invalid {element} import");
                     continue;
                 }
-                var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["NAME"] = name, ["PARENT"] = parent };
+                var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["NAME"] = name,
+                    ["PARENT"] = parent,
+                    ["BASEUNITS"] = baseUnits,
+                };
                 if (!Masters.TryGetValue(company, out var byElement)) Masters[company] = byElement = new();
                 if (!byElement.TryGetValue(element, out rows)) byElement[element] = rows = new();
                 rows.Add(row);
