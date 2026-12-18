@@ -46,12 +46,32 @@ export function useInspectImportTemplate(companyId: string) {
   });
 }
 
+export function useInspectDocumentForTemplate(companyId: string) {
+  return useMutation({
+    retry: NO_MUTATION_RETRY,
+    mutationFn: (documentId: string) =>
+      apiRequest(`${base(companyId)}/inspect-document/${documentId}`, inspectTemplateSchema, { method: "POST" }),
+  });
+}
+
 export function useSaveImportTemplate(companyId: string, kind: TemplateKind) {
   const queryClient = useQueryClient();
   return useMutation({
     retry: NO_MUTATION_RETRY,
     mutationFn: (body: { name: string; kind: TemplateKind; file_format: "spreadsheet" | "pdf"; mapping: Record<string, string> }) =>
       apiRequest(base(companyId), importTemplateSchema, { method: "POST", body }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: [...["companies", companyId, "import-templates"], kind] });
+    },
+  });
+}
+
+export function useUpdateImportTemplate(companyId: string, kind: TemplateKind) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    retry: NO_MUTATION_RETRY,
+    mutationFn: ({ id, name, mapping }: { id: string; name: string; mapping: Record<string, string> }) =>
+      apiRequest(`${base(companyId)}/${id}`, importTemplateSchema, { method: "PATCH", body: { name, mapping } }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: [...["companies", companyId, "import-templates"], kind] });
     },

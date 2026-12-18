@@ -956,6 +956,54 @@ def test_invoice_image_upload_supports_webp_and_requires_ocr(server, api, ws_url
     assert doc["kind"] == "invoice" and doc["content_type"] == "image/webp" and doc["ocr_required"] is True
 
 
+def test_pdf_invoice_parser_supports_shiv_shankar_footwear_layout():
+    from app.domains.documents.parsers import parse_invoice_pdf_pages
+
+    page = """INVOICE
+Invoice No. Dated
+Shiv Shankar Trader
+1 23-Nov-26
+FLOOR NO.2 B.NO. DHIREN PARA BUILDING
+GSTIN/UIN: 18BPVPG0370J1ZJ
+Consignee (Ship to)
+Bani Footware
+GSTIN/UIN: 14CBNPP8491C2ZA
+Buyer (Bill to)
+Bani Footware
+GSTIN/UIN: 14CBNPP8491C2ZA
+Place of Supply : Manipur
+1 SCHOOL SHOE 4*6 108 Pair 0.00 160.00 160.00 Pair 17,280.00
+2 SCHOOL SHOE 64041990 7*8/7*9 90 PRS 0.00 185.00 185.00 PRS 16,650.00
+3 SCHOOL SHOE 8*10 96 Pair 0.00 135.00 135.00 Pair 12,960.00
+4 SCHOOL SHOE 11*13 96 Pair 0.00 140.00 140.00 Pair 13,440.00
+5 SCHOOL SHOE 1*3 126 Pair 0.00 150.00 150.00 Pair 18,900.00
+6 SCHOOL SHOE 64041990 Primary Batch 144 PRS 0.00 160.00 160.00 PRS 23,040.00
+1,02,270.00
+Less : Discount (-)4.76 % (-)4,868.05
+IGST 5 % 4,870.00
+ROUND OFF 0.05
+Bill Details:
+New Ref 1 1,02,272.00 Dr
+Total 1,02,272.00
+"""
+    result = parse_invoice_pdf_pages([page], "bani23.pdf", "14CBNPP8491C2ZA", "Purchase")
+
+    assert len(result.vouchers) == 1
+    draft = result.vouchers[0]
+    assert draft.errors == []
+    assert (draft.reference, draft.date.isoformat(), draft.invoice_total) == (
+        "1", "2026-11-23", Decimal("102272.00"),
+    )
+    assert [(item.stock_item, item.hsn_code, item.quantity, item.unit, item.amount) for item in draft.inventory] == [
+        ("SCHOOL SHOE 4*6", "", Decimal("108"), "Pair", Decimal("17280.00")),
+        ("SCHOOL SHOE 7*8/7*9", "64041990", Decimal("90"), "PRS", Decimal("16650.00")),
+        ("SCHOOL SHOE 8*10", "", Decimal("96"), "Pair", Decimal("12960.00")),
+        ("SCHOOL SHOE 11*13", "", Decimal("96"), "Pair", Decimal("13440.00")),
+        ("SCHOOL SHOE 1*3", "", Decimal("126"), "Pair", Decimal("18900.00")),
+        ("SCHOOL SHOE Primary Batch", "64041990", Decimal("144"), "PRS", Decimal("23040.00")),
+    ]
+
+
 def test_pdf_invoice_parser_supports_footwear_etax_and_sayeed_eway_skip():
     from app.domains.documents.parsers import parse_invoice_pdf_pages
     from app.domains.documents.storage import DocumentError

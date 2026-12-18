@@ -769,13 +769,17 @@ function ImportPreviewPanel({
   const [editingVouchers, setEditingVouchers] = useState<Record<number, boolean>>({});
   const isEditingAnyVoucher = Object.values(editingVouchers).some(Boolean);
   const templates = useImportTemplates(companyId, "invoice");
+  const supportsCustomTemplate = /\.(csv|xls|xlsx|pdf|png|jpe?g|webp)$/i.test(document.filename);
   const fileFormat = /\.(pdf|png|jpe?g|webp)$/i.test(document.filename) ? "pdf" : "spreadsheet";
   const matchingTemplates = useMemo(
     () => templates.data?.filter((template) => template.file_format === fileFormat) ?? [],
     [templates.data, fileFormat],
   );
+  const selectedTemplate = matchingTemplates.find((template) => template.id === templateId);
   const invoiceDocument = isInvoiceDocumentImport(document);
   const ocrImport = isOcrInvoiceImport(document);
+  const canCreateTemplateFromDocument = supportsCustomTemplate && (!ocrImport || document.ocr_ready);
+  const canSelectVoucherType = invoiceDocument || supportsCustomTemplate;
   const companies = useCompanies();
   const sourceCompanyTarget = companies.data?.find((company) => company.id === companyId);
   const compatibleCompanies = useMemo(() => (companies.data ?? []).filter((company) =>
@@ -785,7 +789,7 @@ function ImportPreviewPanel({
     targetCompanyId: targetCompanyId || companyId,
     sourceCompanyGstin: sourceCompanyGstin || undefined,
     salesPartyLedger: salesPartyLedger || undefined,
-    voucherType: invoiceDocument ? invoiceVoucherType || undefined : undefined,
+    voucherType: canSelectVoucherType ? invoiceVoucherType || undefined : undefined,
     templateId: templateId || undefined,
     vouchers: previewVoucherEdits,
     enabled: !ocrImport || document.ocr_ready,
@@ -839,6 +843,14 @@ function ImportPreviewPanel({
     setEditingVouchers({});
     setCheckTally(false);
   }, [document.id]);
+
+  function selectTemplate(nextTemplateId: string) {
+    setTemplateId(nextTemplateId);
+    setVoucherEdits({});
+    setPreviewVoucherEdits(undefined);
+    setEditingVouchers({});
+    setCheckTally(false);
+  }
 
   function updateVoucher(voucher: ImportVoucher, update: (current: ImportVoucherEdit) => ImportVoucherEdit) {
     const current = voucherEdits[voucher.index] ?? voucherEdit(voucher);
@@ -927,7 +939,7 @@ function ImportPreviewPanel({
             </Button>
             <Button variant="ghost" onClick={onClose}>Close preview</Button>
           </div>
-          {invoiceDocument ? (
+          {canSelectVoucherType ? (
             <label className="grid max-w-xl gap-1 text-sm">
               Import this invoice as
               <select
@@ -941,37 +953,70 @@ function ImportPreviewPanel({
                   setCheckTally(false);
                 }}
               >
-                <option value="">Determine from selected Tally company's GSTIN</option>
+                <option value="">Determine automatically (from file or company GSTIN)</option>
                 <option value="Sales">Sales (the selected company issued this invoice)</option>
                 <option value="Purchase">Purchase (the selected company received this invoice)</option>
+                <option value="Journal">Journal</option>
+                <option value="Payment">Payment</option>
+                <option value="Receipt">Receipt</option>
+                <option value="Contra">Contra</option>
+                <option value="Credit Note">Credit Note</option>
+                <option value="Debit Note">Debit Note</option>
               </select>
               <span className="text-xs text-muted-foreground">
-                If the company GSTIN does not match either invoice party, choose Sales or Purchase explicitly.
+                Select the Entry Type manually when using a saved template or when the company GSTIN does not match either party.
               </span>
             </label>
           ) : null}
-          {matchingTemplates.length ? (
-            <label className="grid max-w-xl gap-1 text-sm">
-              Import format
-              <select
-                className="h-9 rounded-md border border-input bg-background px-3"
-                value={templateId}
-                onChange={(event) => {
-                  setTemplateId(event.target.value);
-                  setVoucherEdits({});
-                  setPreviewVoucherEdits(undefined);
-                  setEditingVouchers({});
-                  setCheckTally(false);
-                }}
-              >
-                <option value="">Use automatic format detection</option>
-                {matchingTemplates.map((template) => (
-                  <option key={template.id} value={template.id}>
-                    {template.name} ({template.file_format === "pdf" ? "PDF text" : "CSV / Excel"})
-                  </option>
-                ))}
-              </select>
-            </label>
+          {matchingTemplates.length || canCreateTemplateFromDocument ? (
+            <div className="flex flex-wrap items-end gap-3">
+              {matchingTemplates.length ? (
+                <label className="grid min-w-64 flex-1 max-w-xl gap-1 text-sm">
+                  Import format
+                  <select
+                    className="h-9 rounded-md border border-input bg-background px-3"
+                    value={templateId}
+                    onChange={(event) => selectTemplate(event.target.value)}
+                  >
+                    <option value="">Use automatic format detection</option>
+                    {matchingTemplates.map((template) => (
+                      <option key={template.id} value={template.id}>
+                        {template.name} ({template.file_format === "pdf" ? "PDF text" : "CSV / Excel"})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              {selectedTemplate ? (
+                <ImportTemplateEditor
+                  key={selectedTemplate.id}
+                  companyId={companyId}
+                  kind="invoice"
+                  documentId={document.id}
+                  documentName={document.filename}
+                  initialTemplate={selectedTemplate}
+                  triggerLabel="Edit / delete format"
+                  onUpdated={() => void preview.refetch()}
+                  onDeleted={(deletedId) => {
+                    if (templateId === deletedId) selectTemplate("");
+                  }}
+                />
+              ) : null}
+              {canCreateTemplateFromDocument ? (
+                <ImportTemplateEditor
+                  companyId={companyId}
+                  kind="invoice"
+                  documentId={document.id}
+                  documentName={document.filename}
+                  triggerLabel="Create format with AI"
+                  onCreated={(created) => selectTemplate(created.id)}
+                  onUpdated={() => void preview.refetch()}
+                  onDeleted={(deletedId) => {
+                    if (templateId === deletedId) selectTemplate("");
+                  }}
+                />
+              ) : null}
+            </div>
           ) : null}
           {sourceCompanies.length ? (
             <section className="grid gap-3 rounded-md border p-3 md:grid-cols-2" aria-label="Map workbook business to Tally company">
@@ -1056,7 +1101,27 @@ function ImportPreviewPanel({
             </section>
           ) : null}
           {preview.isPending ? <Skeleton className="h-20" /> : null}
-          {preview.isError ? <ErrorState error={preview.error} onRetry={() => void preview.refetch()} /> : null}
+          {preview.isError ? (
+            <div className="space-y-2">
+              <ErrorState error={preview.error} onRetry={() => void preview.refetch()} />
+              {canCreateTemplateFromDocument ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 p-3 text-xs text-muted-foreground">
+                  <span>
+                    Format not recognized? Use any free AI (ChatGPT, Gemini, Claude) to create a reusable template for this account.
+                  </span>
+                  <ImportTemplateEditor
+                    companyId={companyId}
+                    kind="invoice"
+                    documentId={document.id}
+                    documentName={document.filename}
+                    triggerLabel="Generate template with AI"
+                    triggerVariant="secondary"
+                    onCreated={(created) => selectTemplate(created.id)}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           {data ? (
             <>
               <p className="text-sm text-muted-foreground">Review the invoice preview. Changes stay here until you click Done editing or Post to Tally.</p>
@@ -1600,7 +1665,7 @@ function ImportPreviewPanel({
           target_company_id: (sourceCompanies.length ? targetCompanyId : companyId) || undefined,
           source_company_gstin: sourceCompanyGstin || undefined,
           sales_party_ledger: salesPartyLedger || undefined,
-          voucher_type: invoiceDocument && invoiceVoucherType ? invoiceVoucherType : undefined,
+          voucher_type: canSelectVoucherType && invoiceVoucherType ? invoiceVoucherType : undefined,
           template_id: templateId || undefined,
           vouchers: Object.values(voucherEdits),
         }, { onSuccess: () => setConfirmPost(false) })}

@@ -1,0 +1,5 @@
+Posting Day,Entry Kind,Bill Ref,Account Name,Money Out,Money In,Details
+17-12-2026,Purchase,BILL-2026-101,Office Supplies,2500.00,,Printer paper and toner cartridges
+17-12-2026,Purchase,BILL-2026-101,Apex Stationery Mart,,2500.00,Printer paper and toner cartridges
+18-12-2026,Journal,JV-2026-042,Electricity Expense,1850.00,,Monthly office electricity bill
+18-12-2026,Journal,JV-2026-042,Cash,,1850.00,Monthly office electricity bill

@@ -21,7 +21,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, JsonType, get_session
 from app.core.dependencies import CompanyContext, get_company_access, get_company_upload_access
 from app.domains.documents import parsers
-from app.domains.documents.storage import DocumentError
+from app.domains.documents.models import Document
+from app.domains.documents.storage import DocumentError, path_for
 from app.domains.billing.router import require_platform_admin
 from app.core.security import CurrentUser
 from app.domains.auth.models import Organization
@@ -72,6 +73,11 @@ class TemplateCreate(BaseModel):
     mapping: dict[str, str] = Field(min_length=1, max_length=20)
 
 
+class TemplateUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    mapping: dict[str, str] = Field(min_length=1, max_length=20)
+
+
 class TemplateOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -119,9 +125,11 @@ BANK_FIELDS = {
     "date", "narration", "debit", "credit", "amount", "type", "balance", "reference",
     "opening_balance", "account_number", "voucher_number", "voucher_type", "ledger",
 }
-INVOICE_FIELDS = {"date", "type", "number", "ledger", "debit", "credit", "narration"}
+INVOICE_FIELDS = {"date", "number", "ledger", "debit", "credit", "narration"}
 PDF_INVOICE_FIELDS = {
-    "date", "type", "number", "narration", "debit_ledger", "debit_amount", "credit_ledger", "credit_amount",
+    "date", "number", "narration",
+    "debit_ledger", "debit_amount", "credit_ledger", "credit_amount",
+    "party_name", "taxable_amount", "cgst_amount", "sgst_amount", "igst_amount", "round_off", "invoice_total",
 }
 _router = APIRouter(prefix="/companies/{company_id}/import-templates", tags=["Import templates"])
 _admin_router = APIRouter(prefix="/admin/import-templates", tags=["Platform import-template review"])
@@ -140,6 +148,23 @@ def _scope(ctx: CompanyContext):
         ImportTemplate.organization_id == ctx.company.organization_id,
         ImportTemplate.company_id == ctx.company.id,
     )
+
+
+async def list_matching_templates(
+    session: AsyncSession,
+    ctx: CompanyContext,
+    kind: str,
+    file_format: str,
+) -> list[ImportTemplate]:
+    """Return company templates for a given kind and file format, proven/newest first."""
+    rows = (
+        await session.execute(
+            select(ImportTemplate)
+            .where(*_scope(ctx), ImportTemplate.kind == kind, ImportTemplate.file_format == file_format)
+            .order_by(ImportTemplate.successful_uses.desc(), ImportTemplate.created_at.desc())
+        )
+    ).scalars().all()
+    return list(rows)
 
 
 async def get_template(
@@ -223,22 +248,36 @@ def validate_mapping(body: TemplateCreate) -> None:
                 "Map Date and Narration, plus Debit/Credit or both Amount and Type.",
             )
     elif body.file_format == "spreadsheet":
-        if not {"date", "type", "ledger", "debit", "credit"} <= set(body.mapping):
+        if not {"date", "ledger", "debit", "credit"} <= set(body.mapping):
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
-                "Map Date, Voucher Type, Ledger, Debit, and Credit.",
+                "Map Date, Ledger, Debit, and Credit.",
             )
-    elif not {"date", "type", "debit_ledger", "debit_amount", "credit_ledger", "credit_amount"} <= set(body.mapping):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "For a PDF invoice, map Date, Debit ledger and amount, and Credit ledger and amount.",
-        )
+    else:
+        keys = set(body.mapping)
+        has_two_line = {"date", "debit_ledger", "debit_amount", "credit_ledger", "credit_amount"} <= keys
+        has_gst_bill = {"date", "party_name", "invoice_total"} <= keys
+        if not (has_two_line or has_gst_bill):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "For a PDF invoice, map Date plus either Party & Invoice Total (GST) or Debit & Credit ledger/amount.",
+            )
 
 
-async def inspect_upload(file: UploadFile) -> InspectOut:
-    name = Path(file.filename or "").name
+def _normalized_mapping(mapping: dict[str, str]) -> dict[str, str]:
+    return {key.strip(): value.strip().casefold() for key, value in mapping.items() if value.strip()}
+
+
+def _sample_text_lines(lines: list[str], head: int = 50, tail: int = 50) -> list[str]:
+    if len(lines) <= head + tail:
+        return lines
+    return [*lines[:head], "... (middle lines omitted) ...", *lines[-tail:]]
+
+
+def inspect_bytes(data: bytes, filename: str) -> InspectOut:
+    """Extract spreadsheet headers/rows or PDF text lines from an uploaded sample."""
+    name = Path(filename or "").name
     extension = Path(name).suffix.casefold()
-    data = await file.read(_MAX_INSPECT_BYTES + 1)
     if len(data) > _MAX_INSPECT_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Sample files must be 25 MB or smaller.")
     if not data:
@@ -318,9 +357,14 @@ async def inspect_upload(file: UploadFile) -> InspectOut:
             file_format="pdf",
             columns=columns,
             sample_rows=sample_rows,
-            text_lines=lines[:80],
+            text_lines=_sample_text_lines(lines),
         )
     raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Choose a CSV, XLSX, or text-based PDF sample.")
+
+
+async def inspect_upload(file: UploadFile) -> InspectOut:
+    data = await file.read(_MAX_INSPECT_BYTES + 1)
+    return inspect_bytes(data, file.filename or "")
 
 
 @_router.get("", response_model=list[TemplateOut])
@@ -344,20 +388,147 @@ async def inspect_sample(
     return await inspect_upload(file)
 
 
+@_router.post("/inspect-document/{document_id}", response_model=InspectOut)
+async def inspect_uploaded_document(
+    document_id: uuid.UUID,
+    ctx: CompanyContext = Depends(get_company_upload_access),
+):
+    """Inspect an already-uploaded Document Center file (or its OCR text) for template mapping."""
+    doc = (
+        await ctx.session.execute(
+            select(Document).where(
+                Document.id == document_id,
+                Document.organization_id == ctx.company.organization_id,
+                Document.company_id == ctx.company.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Document not found")
+
+    ocr_pages = (doc.import_state or {}).get("_ocr_pages")
+    if isinstance(ocr_pages, list) and ocr_pages:
+        lines = [
+            line.strip()[:240]
+            for page in ocr_pages
+            if isinstance(page, str)
+            for line in page.splitlines()
+            if line.strip()
+        ]
+        if lines:
+            return InspectOut(
+                file_format="pdf",
+                columns=[],
+                sample_rows=[],
+                text_lines=_sample_text_lines(lines),
+            )
+
+    try:
+        path = path_for(doc.storage_name)
+    except DocumentError as exc:
+        raise HTTPException(exc.status_code, exc.message) from exc
+    if not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Stored document file is missing.")
+    if path.stat().st_size > _MAX_INSPECT_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Sample files must be 25 MB or smaller.")
+    return inspect_bytes(path.read_bytes(), doc.filename)
+
+
+async def _ensure_unique_template(
+    ctx: CompanyContext,
+    *,
+    kind: str,
+    file_format: str,
+    clean_name: str,
+    clean_mapping: dict[str, str],
+    exclude_id: uuid.UUID | None = None,
+) -> None:
+    existing_templates = (
+        await ctx.session.execute(
+            select(ImportTemplate).where(
+                *_scope(ctx),
+                ImportTemplate.kind == kind,
+            )
+        )
+    ).scalars().all()
+    normalized_new = _normalized_mapping(clean_mapping)
+    for existing in existing_templates:
+        if exclude_id is not None and existing.id == exclude_id:
+            continue
+        if existing.name.strip().casefold() == clean_name.casefold():
+            raise HTTPException(status.HTTP_409_CONFLICT, "A template with this name already exists for this import type.")
+        if existing.file_format == file_format and _normalized_mapping(existing.mapping) == normalized_new:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"A template with this exact field mapping already exists ('{existing.name}').",
+            )
+
+
 @_router.post("", response_model=TemplateOut, status_code=status.HTTP_201_CREATED)
 async def create_template(body: TemplateCreate, ctx: CompanyContext = Depends(get_company_access)):
     validate_mapping(body)
     org_id = ctx.company.organization_id
+    clean_name = body.name.strip()
+    clean_mapping = {key: value.strip() for key, value in body.mapping.items()}
+    await _ensure_unique_template(
+        ctx,
+        kind=body.kind,
+        file_format=body.file_format,
+        clean_name=clean_name,
+        clean_mapping=clean_mapping,
+    )
     template = ImportTemplate(
         organization_id=org_id,
         company_id=ctx.company.id,
         created_by=ctx.user.user_id,
-        name=body.name.strip(),
+        name=clean_name,
         kind=body.kind,
         file_format=body.file_format,
-        mapping={key: value.strip() for key, value in body.mapping.items()},
+        mapping=clean_mapping,
     )
     ctx.session.add(template)
+    try:
+        await ctx.session.commit()
+    except IntegrityError as exc:
+        await ctx.session.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "A template with this name already exists for this import type.") from exc
+    await ctx.session.refresh(template)
+    return _out(template)
+
+
+@_router.patch("/{template_id}", response_model=TemplateOut)
+async def update_template(
+    template_id: uuid.UUID,
+    body: TemplateUpdate,
+    ctx: CompanyContext = Depends(get_company_access),
+):
+    template = (
+        await ctx.session.execute(
+            select(ImportTemplate).where(*_scope(ctx), ImportTemplate.id == template_id)
+        )
+    ).scalar_one_or_none()
+    if template is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Import template not found")
+    clean_name = body.name.strip()
+    clean_mapping = {key: value.strip() for key, value in body.mapping.items() if value.strip()}
+    validate_mapping(
+        TemplateCreate(
+            name=clean_name,
+            kind=template.kind,  # type: ignore[arg-type]
+            file_format=template.file_format,  # type: ignore[arg-type]
+            mapping=clean_mapping,
+        )
+    )
+    await _ensure_unique_template(
+        ctx,
+        kind=template.kind,
+        file_format=template.file_format,
+        clean_name=clean_name,
+        clean_mapping=clean_mapping,
+        exclude_id=template.id,
+    )
+    template.name = clean_name
+    template.mapping = clean_mapping
     try:
         await ctx.session.commit()
     except IntegrityError as exc:

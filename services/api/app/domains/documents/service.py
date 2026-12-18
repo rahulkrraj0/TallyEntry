@@ -17,7 +17,7 @@ from app.core.database import SessionLocal
 from app.domains.documents import exports, parsers, storage
 from app.domains.documents import schemas as s
 from app.domains.documents.models import Document
-from app.domains.import_templates import ImportTemplate, get_template, record_successful_use
+from app.domains.import_templates import ImportTemplate, get_template, list_matching_templates, record_successful_use
 from app.domains.documents.storage import DocumentError
 from app.domains.companies.models import TallyCompany
 from app.domains.jobs.models import SyncJob
@@ -262,12 +262,12 @@ def _parse(
         if template is not None:
             if template.file_format != "pdf":
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "This custom import template does not match the selected image or PDF.")
-            return parsers.parse_invoice_pdf_template_text("\n".join(ocr_pages), template.mapping, doc.sha256[:8])
+            return parsers.parse_invoice_pdf_template_pages(ocr_pages, template.mapping, doc.sha256[:8], voucher_type)
         return parsers.parse_invoice_pdf_pages(ocr_pages, doc.sha256[:8], target_company_gstin, voucher_type)
     if template is not None:
         extension = Path(doc.filename).suffix.casefold()
         if template.file_format == "pdf" and extension == ".pdf":
-            return parsers.parse_invoice_pdf_template(file_path(doc).read_bytes(), template.mapping, doc.sha256[:8])
+            return parsers.parse_invoice_pdf_template(file_path(doc).read_bytes(), template.mapping, doc.sha256[:8], voucher_type)
         if template.file_format == "spreadsheet" and extension in {".csv", ".xls", ".xlsx"}:
             return parsers.parse_sheet(
                 file_path(doc).read_bytes(), doc.filename, voucher_type, doc.sha256[:8],
@@ -593,6 +593,62 @@ async def _record_unsupported_document(ctx: CompanyContext, doc: Document, error
         logger.warning("Failed to record unsupported document %s", doc.id, exc_info=True)
 
 
+def _template_format_for_document(doc: Document) -> str | None:
+    if doc.kind == "xml":
+        return None
+    ocr_pages = (doc.import_state or {}).get(OCR_PAGES_KEY)
+    if _is_ocr_import(doc) and isinstance(ocr_pages, list) and ocr_pages:
+        return "pdf"
+    extension = Path(doc.filename).suffix.casefold()
+    if extension == ".pdf":
+        return "pdf"
+    if extension in {".csv", ".xls", ".xlsx"}:
+        return "spreadsheet"
+    return None
+
+
+async def _try_saved_templates(
+    ctx: CompanyContext,
+    doc: Document,
+    voucher_type: str | None,
+    sales_party_ledger: str | None,
+    target_company_gstin: str | None,
+) -> tuple[parsers.Parsed, ImportTemplate] | None:
+    file_format = _template_format_for_document(doc)
+    if file_format is None:
+        return None
+    candidates = await list_matching_templates(ctx.session, ctx, "invoice", file_format)
+    if not candidates:
+        return None
+
+    matches: list[tuple[tuple[int, int, int], parsers.Parsed, ImportTemplate]] = []
+    for candidate in candidates:
+        try:
+            parsed = _parse(doc, voucher_type, sales_party_ledger, target_company_gstin, candidate)
+        except (DocumentError, HTTPException):
+            continue
+        if not parsed.vouchers:
+            continue
+        if file_format == "pdf" and any(
+            "Could not find a value after the configured PDF label" in err
+            for draft in parsed.vouchers
+            for err in draft.errors
+        ):
+            continue
+        error_count = sum(len(draft.errors) for draft in parsed.vouchers)
+        rank = (error_count, -len(candidate.mapping), -candidate.successful_uses)
+        matches.append((rank, parsed, candidate))
+
+    if not matches:
+        return None
+    matches.sort(key=lambda item: item[0])
+    _, best_parsed, best_template = matches[0]
+    notice = f"Automatically applied saved format '{best_template.name}'."
+    if notice not in best_parsed.warnings:
+        best_parsed.warnings.insert(0, notice)
+    return best_parsed, best_template
+
+
 async def _parse_or_record(
     ctx: CompanyContext,
     doc: Document,
@@ -600,17 +656,33 @@ async def _parse_or_record(
     sales_party_ledger: str | None = None,
     target_company_gstin: str | None = None,
     template: ImportTemplate | None = None,
-) -> parsers.Parsed:
+) -> tuple[parsers.Parsed, ImportTemplate | None]:
     try:
         parsed = _parse(doc, voucher_type, sales_party_ledger, target_company_gstin, template)
     except (DocumentError, HTTPException) as exc:
         detail = str(getattr(exc, "detail", "") or exc)
+        if template is None and detail != _OCR_PENDING_DETAIL:
+            matched = await _try_saved_templates(ctx, doc, voucher_type, sales_party_ledger, target_company_gstin)
+            if matched is not None:
+                return matched
         if detail != _OCR_PENDING_DETAIL:
             await _record_unsupported_document(ctx, doc, detail)
         raise
     if not parsed.vouchers:
+        if template is None:
+            matched = await _try_saved_templates(ctx, doc, voucher_type, sales_party_ledger, target_company_gstin)
+            if matched is not None:
+                return matched
         await _record_unsupported_document(ctx, doc, "No vouchers could be parsed from this document.")
-    return parsed
+    elif template is None and any(v.errors for v in parsed.vouchers):
+        matched = await _try_saved_templates(ctx, doc, voucher_type, sales_party_ledger, target_company_gstin)
+        if matched is not None:
+            matched_parsed, _ = matched
+            builtin_errors = sum(len(v.errors) for v in parsed.vouchers)
+            matched_errors = sum(len(v.errors) for v in matched_parsed.vouchers)
+            if matched_errors < builtin_errors:
+                return matched
+    return parsed, template
 
 
 async def preview_import(
@@ -627,7 +699,7 @@ async def preview_import(
     doc = await get_document(ctx, doc_id)
     template = await get_template(ctx.session, ctx, template_id, "invoice") if template_id else None
     target_ctx = await _target_context(ctx, target_company_id) if (_is_ocr_import(doc) or check_tally) else ctx
-    parsed = await _parse_or_record(ctx, doc, voucher_type, sales_party_ledger, target_ctx.company.gstin, template)
+    parsed, _ = await _parse_or_record(ctx, doc, voucher_type, sales_party_ledger, target_ctx.company.gstin, template)
     _apply_voucher_edits(parsed.vouchers, voucher_edits)
     sources = _source_companies(parsed.vouchers)
     vouchers_to_show = _for_source(parsed.vouchers, source_company_gstin)
@@ -669,7 +741,7 @@ async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPost
     doc = await get_document(ctx, doc_id)
     template = await get_template(ctx.session, ctx, body.template_id, "invoice") if body.template_id else None
     target_ctx = await _target_context(ctx, body.target_company_id)
-    parsed = await _parse_or_record(ctx, doc, body.voucher_type, body.sales_party_ledger, target_ctx.company.gstin, template)
+    parsed, active_template = await _parse_or_record(ctx, doc, body.voucher_type, body.sales_party_ledger, target_ctx.company.gstin, template)
     _apply_voucher_edits(parsed.vouchers, body.vouchers)
     sources = _source_companies(parsed.vouchers)
     if sources and not body.source_company_gstin:
@@ -764,8 +836,8 @@ async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPost
                 }
                 job = await run_command_job(ctx.session, user=ctx.user, connector_id=target_ctx.connector_id, company_id=target_ctx.company.id, action=ACTION_VOUCHER_CREATE, payload=payload)
                 result = {"status": job.status, "job_id": str(job.id), "error": job.error}
-            if template is not None:
-                result["template_id"] = str(template.id)
+            if active_template is not None:
+                result["template_id"] = str(active_template.id)
             state[str(d.index)] = result
             attempted.append((d, result))
             doc.import_state = dict(state)         # new dict object so the JSON column change is detected
