@@ -1184,10 +1184,18 @@ def test_app_excel_templates_purchase_detection_and_gst_dash_placeholder():
         assert all(v.voucher_type == expected_type for v in parsed.vouchers), (filename, [v.voucher_type for v in parsed.vouchers])
         assert all(not v.errors for v in parsed.vouchers), (filename, [v.errors for v in parsed.vouchers])
 
-    winman = root / "gst sell" / "winman r1.xlsx"
-    if winman.exists():
-        parsed_winman = parse_sheet(winman.read_bytes(), winman.name, "Sales", "DemoCo", import_gst_return=True)
-        assert not any(v.errors for v in parsed_winman.vouchers), [v.errors for v in parsed_winman.vouchers]
+    from io import BytesIO
+    from openpyxl import Workbook
+
+    wb_dash = Workbook()
+    ws_dash = wb_dash.active
+    ws_dash.append(["GSTR1_B2B", "B2B"])
+    ws_dash.append(["Invoice No.", "Customer Name", "GSTIN", "Invoice Date", "Invoice Value", "Taxable value", "IGST", "Central Tax", "State Tax"])
+    ws_dash.append(["-", "-", "-", "-", "-", "-", "-", "-", "-"])
+    dash_buf = BytesIO()
+    wb_dash.save(dash_buf)
+    parsed_dash = parse_sheet(dash_buf.getvalue(), "gstr1-dash-placeholder.xlsx", "Sales", "DemoCo", import_gst_return=True)
+    assert not any(v.errors for v in parsed_dash.vouchers), [v.errors for v in parsed_dash.vouchers]
 
 
 

@@ -1,7 +1,0 @@
-Date,Voucher Type,Voucher No,Ledger,Debit,Credit,Narration
-05-11-2026,Journal,JV-201,Office Rent,12000.00,,November shop rent
-05-11-2026,Journal,JV-201,HDFC Bank,,12000.00,November shop rent
-06-11-2026,Payment,PMT-105,Acme Vendor,8500.00,,Supplier settlement
-06-11-2026,Payment,PMT-105,Cash,,8500.00,Supplier settlement
-07-11-2026,Receipt,RCT-088,Cash,15000.00,,Customer collection
-07-11-2026,Receipt,RCT-088,Retail Customer,,15000.00,Customer collection

@@ -232,8 +232,8 @@ def test_xlsx_statement_import_works_without_the_optional_engine(server, api, ws
 
 
 @pytest.mark.parametrize("filename", [
-    "vouchrit_sample_bankstatement_excel_format_01 (1).xlsx",
-    "vouchrit_sample_bankstatement_excel_format_2 (1).xlsx",
+    "bank-statement-withdrawals-deposits.xlsx",
+    "bank-statement-amount-dr-cr.xlsx",
 ])
 def test_vouchrit_bank_statement_templates_are_supported(server, api, ws_url, org_id, monkeypatch, filename):
     from io import BytesIO
@@ -241,7 +241,7 @@ def test_vouchrit_bank_statement_templates_are_supported(server, api, ws_url, or
 
     _, _, cid = setup_company(server, api, ws_url, org_id)
     monkeypatch.setattr(engine, "is_available", lambda: False)
-    sample = Path(__file__).resolve().parents[3] / "sample files" / filename
+    sample = Path(__file__).resolve().parents[3] / "apps" / "web" / "public" / "templates" / "bank-statements" / filename
     workbook = load_workbook(BytesIO(sample.read_bytes()))
     sheet = workbook.worksheets[0]
     headers = [str(sheet.cell(9, column).value or "") for column in range(1, 6)]

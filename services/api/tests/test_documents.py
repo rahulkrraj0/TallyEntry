@@ -1979,8 +1979,8 @@ def test_csv_without_voucher_numbers_groups_until_balanced_and_needs_a_type(serv
 
 def test_vouchrit_sample_templates_are_parsed_by_voucher_section(server, api, ws_url, org_id):
     ctx = ctx_for(server, api, ws_url, org_id)
-    sample_dir = Path(__file__).resolve().parents[3] / "sample files"
-    files = sorted(path for path in sample_dir.glob("*.xlsx") if "bankstatement" not in path.name.casefold())
+    sample_dir = Path(__file__).resolve().parents[3] / "apps" / "web" / "public" / "templates" / "vouchers"
+    files = sorted(sample_dir.glob("*.xlsx"))
     assert len(files) == 9
 
     for path in files:
@@ -1998,15 +1998,15 @@ def test_vouchrit_sample_templates_are_parsed_by_voucher_section(server, api, ws
             assert first["date"] and first["total"] == "8981.37"
         if is_journal:
             pass
-        elif "credit_note" in path.name:
+        elif "credit_note" in path.name or "credit-note" in path.name:
             assert first["voucher_type"] == "Credit Note"
-        elif "debit_note" in path.name:
+        elif "debit_note" in path.name or "debit-note" in path.name:
             assert first["voucher_type"] == "Debit Note"
         elif "purchase" in path.name:
             assert first["voucher_type"] == "Purchase" and first["supplier_reference"] == "AS/1965/22"
         else:
             assert first["voucher_type"] == "Sales"
-        if "itemiz" in path.name and "non_itemize" not in path.name:
+        if "itemiz" in path.name and "non_itemize" not in path.name and "non-itemize" not in path.name:
             assert len(first["inventory"]) == 3, path.name
             assert first["inventory"][0]["hsn_code"] == "15121910"
             assert first["inventory"][0]["gst_rate"] == "5"
@@ -2015,7 +2015,7 @@ def test_vouchrit_sample_templates_are_parsed_by_voucher_section(server, api, ws
 def test_itemized_vouchrit_purchase_posts_default_ledgers_and_inventory(server, api, ws_url, org_id):
     from app.domains.documents.parsers import parse_sheet
 
-    sample = Path(__file__).resolve().parents[3] / "sample files" / "vouchrit_sample_purchase_excel_format_itemize_1.xlsx"
+    sample = Path(__file__).resolve().parents[3] / "apps" / "web" / "public" / "templates" / "vouchers" / "purchase-itemized.xlsx"
     parsed = parse_sheet(sample.read_bytes(), sample.name, None, "test")
     stock_names = {line.stock_item for draft in parsed.vouchers for line in draft.inventory}
     ledger_names = {"Bharat Traders", "Atul Sales", "Purchase Account", "Input CGST", "Input SGST"}
