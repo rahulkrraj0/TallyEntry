@@ -1198,6 +1198,28 @@ def test_app_excel_templates_purchase_detection_and_gst_dash_placeholder():
     assert not any(v.errors for v in parsed_dash.vouchers), [v.errors for v in parsed_dash.vouchers]
 
 
+def test_all_website_gst_purchase_and_sales_templates_parse_cleanly():
+    from pathlib import Path
+    from app.domains.documents.parsers import parse_sheet
+
+    templates_root = Path(__file__).resolve().parents[3] / "apps" / "web" / "public" / "templates"
+    for folder_name, expected_type, min_count in (
+        ("gst-purchases", "Purchase", 33),
+        ("gst-sell", "Sales", 30),
+    ):
+        files = sorted((templates_root / folder_name).iterdir())
+        assert len(files) >= min_count, folder_name
+        for path in files:
+            parsed = parse_sheet(path.read_bytes(), path.name, None, "DemoCo", import_gst_return=True)
+            assert len(parsed.vouchers) >= 2, (folder_name, path.name, parsed.warnings)
+            assert all(not v.errors for v in parsed.vouchers), (folder_name, path.name, [v.errors for v in parsed.vouchers])
+            assert all(v.voucher_type == expected_type for v in parsed.vouchers), (
+                folder_name,
+                path.name,
+                [v.voucher_type for v in parsed.vouchers],
+            )
+
+
 
 
 
