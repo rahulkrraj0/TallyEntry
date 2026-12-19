@@ -52,8 +52,10 @@ describe("unexpectedFormatMessage", () => {
 describe("describeError", () => {
   it("explains an offline connector and a timeout differently", () => {
     const offline = new ApiError("x", 503, "offline");
+    const aiMissing = new ApiError("No AI API key is configured. Add your own OpenRouter key.", 503, "offline");
     const timeout = new ApiError("x", 504, "timeout");
     assert.match(describeError(offline), /offline/i);
+    assert.match(describeError(aiMissing), /No AI API key is configured/i);
     assert.match(describeError(timeout), /check the job status/i);
   });
 });

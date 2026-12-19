@@ -87,6 +87,9 @@ export function describeError(error: unknown): string {
   if (isApiError(error)) {
     switch (error.kind) {
       case "offline":
+        if (error.message && !/\b(connector|offline|bridge)\b/i.test(error.message) && error.message.length > 10) {
+          return error.message;
+        }
         return "The Tally connector is offline. Start the connector and try again.";
       case "timeout":
         return "The connector did not respond in time. For writes, check the job status before retrying.";
