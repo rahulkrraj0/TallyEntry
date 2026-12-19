@@ -5,6 +5,8 @@ from uuid import UUID
 
 import jwt
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
@@ -81,6 +83,22 @@ async def _document_error(_: Request, exc: DocumentError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
 
 
+_SENSITIVE_FIELDS = {"api_key", "password", "new_password", "current_password", "pdf_password", "secret", "token", "device_token"}
+
+
+@app.exception_handler(RequestValidationError)
+async def _scrubbed_validation_error(_: Request, exc: RequestValidationError):
+    """Never echo back submitted secrets (e.g. short API keys or passwords) in HTTP 422 validation bodies."""
+    sanitized = []
+    for err in exc.errors():
+        copy = dict(err)
+        loc_fields = {str(part).lower() for part in copy.get("loc", ())}
+        if loc_fields & _SENSITIVE_FIELDS and "input" in copy:
+            copy["input"] = "[REDACTED]"
+        sanitized.append(copy)
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(sanitized)})
+
+
 @app.exception_handler(BankImportError)
 async def _bank_import_error(_: Request, exc: BankImportError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "problems": exc.problems})
@@ -94,6 +112,10 @@ app.include_router(ws_router)
 async def record_audit_event(request: Request, call_next):
     response = await call_next(request)
     path = request.url.path
+    if path.startswith(("/api/v1/ai/", "/api/v1/admin/ai/")):
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Pragma"] = "no-cache"
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
     is_write = request.method in {"POST", "PATCH", "DELETE"}
     is_document_download = request.method == "GET" and path.endswith("/download")
     if (

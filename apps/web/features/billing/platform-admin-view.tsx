@@ -13,6 +13,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSession } from "@/features/auth/api";
+import { AdminAiView } from "@/features/ai-assistant/admin-ai-view";
 import { FormError } from "@/features/auth/form-error";
 import {
   useAdminAudit,
@@ -37,6 +38,7 @@ export type PlatformAdminSection =
   | "payments"
   | "import-reviews"
   | "unsupported-files"
+  | "ai"
   | "referrals"
   | "audit"
   | "database";
@@ -46,6 +48,7 @@ const ADMIN_SECTIONS: Array<{ key: Exclude<PlatformAdminSection, "overview">; ti
   { key: "payments", title: "Payment review", description: "Manually review submitted payment references.", href: "/platform-admin/payments" },
   { key: "import-reviews", title: "Format reviews", description: "Review custom import formats submitted for administrator review.", href: "/platform-admin/import-reviews" },
   { key: "unsupported-files", title: "Unsupported files", description: "Download user-uploaded invoices, documents, and bank statements that failed parsing.", href: "/platform-admin/unsupported-files" },
+  { key: "ai", title: "AI & Credits", description: "Manage OpenRouter fallback keys, free starter credits, markup, UPI recharges & net profit.", href: "/platform-admin/ai" },
   { key: "referrals", title: "Referrals & payouts", description: "Review referral rewards and payout details.", href: "/platform-admin/referrals" },
   { key: "audit", title: "Admin audit log", description: "Inspect recorded platform administrator actions.", href: "/platform-admin/audit" },
   { key: "database", title: "Database backup", description: "Export or restore PostgreSQL data without document records or files.", href: "/platform-admin/database" },
@@ -321,6 +324,7 @@ export function PlatformAdminView({ section = "overview" }: { section?: Platform
           </CardContent>
         </Card>
         ) : null}
+        {section === "ai" ? <AdminAiView isAdmin={isAdmin} /> : null}
         {section === "unsupported-files" ? (
         <Card>
           <CardHeader className="flex flex-wrap items-start justify-between gap-3 sm:flex-row">

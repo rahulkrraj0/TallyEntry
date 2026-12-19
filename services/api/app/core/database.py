@@ -28,6 +28,7 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 
 async def create_all() -> None:
     """Dev-only table creation. Import models first so they register on Base."""
+    import app.domains.ai_assistant.models  # noqa: F401
     import app.domains.auth.models  # noqa: F401
     import app.domains.billing.models  # noqa: F401
     import app.domains.audit.models  # noqa: F401

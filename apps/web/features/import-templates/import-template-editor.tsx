@@ -6,6 +6,7 @@ import { Check, Copy, Pencil, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { useAiSuggestTemplate } from "@/features/ai-assistant/api";
 import { describeError } from "@/lib/api/errors";
 
 import {
@@ -145,6 +146,7 @@ export function ImportTemplateEditor({
   const save = useSaveImportTemplate(companyId, kind);
   const update = useUpdateImportTemplate(companyId, kind);
   const remove = useDeleteImportTemplate(companyId, kind);
+  const aiSuggest = useAiSuggestTemplate(companyId);
 
   const activeFormat: "spreadsheet" | "pdf" =
     editingTemplate?.file_format ?? inspected?.file_format ?? "spreadsheet";
@@ -239,6 +241,48 @@ export function ImportTemplateEditor({
       setShowPrompt(true);
       setAiError("Clipboard access was blocked. Copy the prompt directly from the box below.");
     }
+  }
+
+  function handleAutoMapWithAi() {
+    if (!inspected) return;
+    setAiError(null);
+    setAiStatus(null);
+    setAiWarnings([]);
+    aiSuggest.mutate(
+      {
+        kind,
+        file_format: inspected.file_format,
+        columns: inspected.columns,
+        sample_rows: inspected.sample_rows,
+        text_lines: inspected.text_lines,
+        document_id: documentId,
+      },
+      {
+        onSuccess: (res) => {
+          setMapping((current) => ({ ...current, ...res.mapping }));
+          if (!name.trim() && res.suggested_name) {
+            setName(res.suggested_name);
+          }
+          const appliedCount = Object.keys(res.mapping).length;
+          const costNote = res.usage.cached
+            ? "from cache · 0 credits"
+            : res.usage.key_owner_type === "byok"
+              ? "your API key · 0 platform credits"
+              : `${res.usage.credits_charged} credits used`;
+          setAiStatus(
+            `Auto-mapped ${appliedCount} field${appliedCount === 1 ? "" : "s"} (${res.usage.model || "AI"} · ${costNote}). Review and click ${isEditing ? "Save changes" : "Save format"}.`,
+          );
+          const warnings = [...res.warnings];
+          if (!res.dry_run_valid && res.dry_run_errors.length) {
+            warnings.push(...res.dry_run_errors.map((err) => `Dry-run check: ${err}`));
+          }
+          setAiWarnings(warnings);
+        },
+        onError: (err) => {
+          setAiError(describeError(err));
+        },
+      },
+    );
   }
 
   function handleApplyAiJson() {
@@ -478,6 +522,15 @@ export function ImportTemplateEditor({
                         1. Copy the ready-made prompt below. 2. Paste it into ChatGPT, Gemini, or any AI chat. 3. Paste the JSON reply back here to auto-fill your template.
                       </p>
                       <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={aiSuggest.isPending}
+                          onClick={handleAutoMapWithAi}
+                        >
+                          <Sparkles className="size-3.5" />
+                          {aiSuggest.isPending ? "Auto-mapping…" : "Auto-map with AI"}
+                        </Button>
                         <Button type="button" size="sm" variant="outline" onClick={() => void handleCopyPrompt()}>
                           {copiedPrompt ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                           {copiedPrompt ? "Copied AI prompt" : "Copy AI prompt"}
@@ -536,7 +589,14 @@ export function ImportTemplateEditor({
                           </Button>
                         ) : null}
                       </div>
-                      {aiError ? <p role="alert" className="text-xs text-destructive">{aiError}</p> : null}
+                      {aiError ? (
+                        <p role="alert" className="text-xs text-destructive">
+                          {aiError}{" "}
+                          <a href="/settings/ai" className="underline">
+                            Manage AI keys &amp; recharge credits
+                          </a>
+                        </p>
+                      ) : null}
                       {aiStatus ? <p role="status" className="text-xs text-success">{aiStatus}</p> : null}
                       {aiWarnings.map((warning) => (
                         <p key={warning} className="text-xs text-warning">{warning}</p>

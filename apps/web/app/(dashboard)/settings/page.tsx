@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ShieldCheck, UserRound, Users } from "lucide-react";
+import { ShieldCheck, Sparkles, UserRound, Users } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
 import { Card, CardContent } from "@/components/ui/card";
@@ -10,6 +10,7 @@ export const metadata: Metadata = { title: "Settings" };
 const LINKS = [
   { href: "/settings/profile", title: "My profile", text: "Update your name and mobile number.", Icon: UserRound },
   { href: "/settings/security", title: "Security", text: "Two-step verification and recovery codes.", Icon: ShieldCheck },
+  { href: "/settings/ai", title: "AI & Credits", text: "OpenRouter fallback API keys, starter credits, wallet & recharges.", Icon: Sparkles },
   { href: "/users", title: "Users & permissions", text: "Invite people and manage roles.", Icon: Users },
 ];
 

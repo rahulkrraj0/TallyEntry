@@ -1,5 +1,8 @@
 from fastapi import APIRouter
 
+from app.domains.ai_assistant.router import admin_router as ai_admin_router
+from app.domains.ai_assistant.router import company_router as ai_company_router
+from app.domains.ai_assistant.router import router as ai_router
 from app.domains.audit.router import router as audit_router
 from app.domains.auth.router import router as auth_router
 from app.domains.billing.router import admin_router as billing_admin_router
@@ -39,4 +42,7 @@ router.include_router(document_router)
 router.include_router(import_templates_router)
 router.include_router(import_templates_admin_router)
 router.include_router(unsupported_files_admin_router)
+router.include_router(ai_router)
+router.include_router(ai_company_router)
+router.include_router(ai_admin_router)
 router.include_router(job_router)

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useAiOcrDocument } from "@/features/ai-assistant/api";
 import { describeError } from "@/lib/api/errors";
 
 import { useSaveOcrPages, type DocumentRecord } from "./api";
@@ -152,6 +153,23 @@ async function renderImage(bytes: ArrayBuffer): Promise<HTMLCanvasElement> {
   return canvas;
 }
 
+async function compressCanvasForAi(canvas: HTMLCanvasElement, maxEdge = 1280, quality = 0.7): Promise<string> {
+  const scale = Math.min(1, maxEdge / Math.max(canvas.width, canvas.height));
+  const out = document.createElement("canvas");
+  out.width = Math.max(1, Math.round(canvas.width * scale));
+  out.height = Math.max(1, Math.round(canvas.height * scale));
+  const ctx = out.getContext("2d");
+  if (!ctx) throw new Error("Could not prepare compressed image for AI OCR.");
+  ctx.filter = "grayscale(100%) contrast(115%)";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.drawImage(canvas, 0, 0, out.width, out.height);
+  const url = out.toDataURL("image/jpeg", quality);
+  out.width = 0;
+  out.height = 0;
+  return url;
+}
+
 export function InvoiceOcr({
   companyId,
   document,
@@ -162,11 +180,72 @@ export function InvoiceOcr({
   onSaved: (document: DocumentRecord) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [ocrConfidence, setOcrConfidence] = useState<number | null>(null);
   const save = useSaveOcrPages(companyId, document.id);
+  const aiOcr = useAiOcrDocument(companyId, document.id);
   const started = useRef(false);
   const isImage = IMAGE_EXTENSIONS.test(document.filename);
+
+  const runAiOcr = useCallback(async () => {
+    setAiBusy(true);
+    setError(null);
+    let pdf: PdfDocument | null = null;
+    try {
+      setProgress("Compressing page(s) for token-efficient AI OCR…");
+      const source = await fetch(
+        `/api/v1/companies/${companyId}/documents/${document.id}/download`,
+        { credentials: "include" },
+      );
+      if (!source.ok) throw new Error(`Could not read the invoice file (${source.status}).`);
+      const bytes = await source.arrayBuffer();
+      const images: string[] = [];
+      if (isImage) {
+        const image = await createImageBitmap(new Blob([bytes]));
+        const canvas = window.document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Could not prepare image for AI OCR.");
+        ctx.drawImage(image, 0, 0);
+        image.close();
+        images.push(await compressCanvasForAi(canvas));
+        canvas.width = 0;
+        canvas.height = 0;
+      } else {
+        const globals = window as OcrGlobals;
+        await loadScript(PDFJS_SCRIPT);
+        if (!globals.pdfjsLib) throw new Error("The PDF page reader did not load.");
+        globals.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+        pdf = await globals.pdfjsLib.getDocument({ data: new Uint8Array(bytes) }).promise;
+        const pageCount = Math.min(pdf.numPages, 5);
+        for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
+          setProgress(`Compressing page ${pageNumber} of ${pageCount} for AI OCR…`);
+          const canvas = await renderPdfPage(pdf, pageNumber);
+          images.push(await compressCanvasForAi(canvas));
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      }
+      setProgress("Reading handwritten / scanned text with OpenRouter AI…");
+      const result = await aiOcr.mutateAsync({ images, max_pages: images.length });
+      const costNote = result.usage.cached
+        ? "cache · 0 credits"
+        : result.usage.key_owner_type === "byok"
+          ? "your API key · 0 credits"
+          : `${result.usage.credits_charged} credits`;
+      setProgress(`AI OCR complete (${result.is_handwritten ? "handwritten detected · " : ""}${costNote}).`);
+      onSaved({ ...document, ocr_ready: true });
+    } catch (reason) {
+      setError(describeError(reason));
+      setProgress("");
+    } finally {
+      if (pdf?.destroy) await pdf.destroy();
+      setAiBusy(false);
+    }
+  }, [aiOcr, companyId, document, isImage, onSaved]);
 
   const recognizePages = useCallback(async () => {
     setBusy(true);
@@ -204,6 +283,7 @@ export function InvoiceOcr({
       await worker.setParameters({ tessedit_pageseg_mode: "6", preserve_interword_spaces: "1" });
 
       const recognized: string[] = [];
+      let confidenceSum = 0;
       for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
         activePageNumber = pageNumber;
         setProgress(`Preparing page ${pageNumber} of ${pageCount}…`);
@@ -211,9 +291,11 @@ export function InvoiceOcr({
         setProgress(`Reading page ${pageNumber} of ${pageCount}…`);
         const result = await worker.recognize(canvas);
         recognized.push(result.data.text.trim());
+        confidenceSum += Number.isFinite(result.data.confidence) ? result.data.confidence : 0;
         canvas.width = 0;
         canvas.height = 0;
       }
+      setOcrConfidence(pageCount > 0 ? Math.round(confidenceSum / pageCount) : null);
       setProgress("Finishing invoice preview…");
       const savedDocument = await save.mutateAsync(recognized);
       setProgress("Invoice preview is ready. Review and edit the extracted fields below.");
@@ -237,7 +319,28 @@ export function InvoiceOcr({
     void recognizePages();
   }, [document.ocr_ready, recognizePages]);
 
-  if (document.ocr_ready) return null;
+  if (document.ocr_ready) {
+    const isLowConfidence = ocrConfidence !== null && ocrConfidence < 65;
+    return (
+      <div className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${isLowConfidence ? "border-warning/50 bg-warning/10" : "bg-muted/20"}`}>
+        <span className="text-muted-foreground">
+          {isLowConfidence
+            ? `Low OCR confidence (${ocrConfidence}%). This looks scanned or handwritten — AI OCR can transcribe it more accurately.`
+            : "Handwritten or misread bill? Re-read with OpenRouter Vision AI (uses compressed grayscale JPEG)."}
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" variant={isLowConfidence ? "default" : "outline"} disabled={aiBusy || aiOcr.isPending} onClick={() => void runAiOcr()}>
+            {aiBusy || aiOcr.isPending ? "Reading with AI…" : "Read handwritten with AI"}
+          </Button>
+          {error ? (
+            <span role="alert" className="text-destructive">
+              {error} <a href="/settings/ai" className="underline">AI settings</a>
+            </span>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <Card role="status">
@@ -250,17 +353,26 @@ export function InvoiceOcr({
         {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         {save.isError && !error ? <p role="alert" className="text-sm text-destructive">{describeError(save.error)}</p> : null}
         {error ? (
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              started.current = true;
-              void recognizePages();
-            }}
-            disabled={busy || save.isPending}
-          >
-            {busy ? "Reading pages…" : "Retry invoice reading"}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                started.current = true;
+                void recognizePages();
+              }}
+              disabled={busy || aiBusy || save.isPending}
+            >
+              {busy ? "Reading pages…" : "Retry invoice reading"}
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void runAiOcr()}
+              disabled={busy || aiBusy || aiOcr.isPending}
+            >
+              {aiBusy ? "Reading with AI…" : "Read handwritten with AI"}
+            </Button>
+          </div>
         ) : null}
       </CardContent>
     </Card>

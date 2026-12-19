@@ -86,6 +86,22 @@ class Settings(BaseSettings):
     # Dev convenience only. Use Alembic migrations in real environments.
     auto_create_tables: bool = False
 
+    # OpenRouter / AI Gateway (optional bootstrap fallback; primary config lives in DB via Platform Admin).
+    ai_key_encryption_key: str = ""
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_text_model: str = "google/gemini-2.0-flash-001"
+    openrouter_vision_model: str = "google/gemini-2.0-flash-001"
+    openrouter_fallback_model: str = ""
+    openrouter_data_collection: str = "deny"
+    ai_timeout_seconds: int = 45
+    ai_max_image_bytes: int = 1_048_576  # 1 MiB per compressed image
+    ai_max_vision_pages: int = 5
+    ai_daily_org_call_limit: int = 100
+    ai_daily_org_credit_limit: int = 5000
+    ai_site_url: str = "https://tallyentry.com"
+    ai_app_name: str = "TallyEntry"
+
 
 @lru_cache
 def get_settings() -> Settings:
