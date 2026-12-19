@@ -52,6 +52,7 @@ export type IconName =
   | "CircleHelp"
   | "CreditCard"
   | "ShieldCheck"
+  | "Sparkles"
   | "Settings";
 
 export interface NavItem {
@@ -167,6 +168,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Payment review", href: "/platform-admin/payments", icon: "CreditCard", availability: "supported", adminOnly: true },
       { label: "Format reviews", href: "/platform-admin/import-reviews", icon: "FileType", availability: "supported", adminOnly: true },
       { label: "Unsupported files", href: "/platform-admin/unsupported-files", icon: "Files", availability: "supported", adminOnly: true },
+      { label: "AI & Credits", href: "/platform-admin/ai", icon: "Sparkles", availability: "supported", adminOnly: true },
       { label: "Referrals & payouts", href: "/platform-admin/referrals", icon: "HandCoins", availability: "supported", adminOnly: true },
       { label: "Admin audit log", href: "/platform-admin/audit", icon: "History", availability: "supported", adminOnly: true },
       { label: "Database backup", href: "/platform-admin/database", icon: "Files", availability: "supported", adminOnly: true },
@@ -186,6 +188,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Jobs & Activity", href: "/sync/jobs", icon: "Activity", availability: "supported", phase: 8 },
       { label: "Users & Permissions", href: "/users", icon: "Users", availability: "supported", phase: 9 },
       { label: "Billing & Subscription", href: "/subscription", icon: "CreditCard", availability: "supported", phase: 10 },
+      { label: "AI & Credits", href: "/settings/ai", icon: "Sparkles", availability: "supported" },
       { label: "Help & Support", href: "/support", icon: "CircleHelp", availability: "supported", phase: 10 },
       {
         label: "Audit Logs",

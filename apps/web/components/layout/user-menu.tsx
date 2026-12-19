@@ -1,6 +1,6 @@
 "use client";
 
-import { CreditCard, Moon, Sun, UserRound } from "lucide-react";
+import { CreditCard, Moon, Sparkles, Sun, UserRound } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useRouter } from "next/navigation";
 
@@ -57,6 +57,12 @@ export function UserMenu() {
               <span className="flex items-center gap-2">
                 <CreditCard className="size-4" />
                 Subscription
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => router.push("/settings/ai")}>
+              <span className="flex items-center gap-2">
+                <Sparkles className="size-4" />
+                AI &amp; Credits
               </span>
             </DropdownMenuItem>
             <DropdownMenuSeparator />

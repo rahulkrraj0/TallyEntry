@@ -37,6 +37,7 @@ import {
   Settings,
   ShieldCheck,
   ShoppingCart,
+  Sparkles,
   Target,
   TrendingUp,
   Users,
@@ -91,5 +92,6 @@ export const NAV_ICONS: Record<IconName, LucideIcon> = {
   CircleHelp,
   CreditCard,
   ShieldCheck,
+  Sparkles,
   Settings,
 };

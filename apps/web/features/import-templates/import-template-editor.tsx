@@ -505,32 +505,43 @@ export function ImportTemplateEditor({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-sm font-medium">
                       <Sparkles className="size-4 text-primary" />
-                      <span>Fill with any AI (ChatGPT, Gemini, Claude)</span>
+                      <span>AI Auto-map &amp; Helper</span>
                     </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setAiOpen((current) => !current)}
-                    >
-                      {aiOpen ? "Hide AI helper" : "Use AI helper"}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={aiSuggest.isPending}
+                        onClick={handleAutoMapWithAi}
+                      >
+                        <Sparkles className="size-3.5" />
+                        {aiSuggest.isPending ? "Auto-mapping…" : "Auto-map with AI"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setAiOpen((current) => !current)}
+                      >
+                        {aiOpen ? "Hide manual prompt" : "Manual AI prompt"}
+                      </Button>
+                    </div>
                   </div>
+                  {!aiOpen && aiError ? (
+                    <p role="alert" className="mt-2 text-xs text-destructive">
+                      {aiError}{" "}
+                      <a href="/settings/ai" className="underline">
+                        Manage AI keys &amp; recharge credits
+                      </a>
+                    </p>
+                  ) : null}
+                  {!aiOpen && aiStatus ? <p role="status" className="mt-2 text-xs text-success">{aiStatus}</p> : null}
                   {aiOpen ? (
                     <div className="mt-3 space-y-3">
                       <p className="text-xs text-muted-foreground">
-                        1. Copy the ready-made prompt below. 2. Paste it into ChatGPT, Gemini, or any AI chat. 3. Paste the JSON reply back here to auto-fill your template.
+                        Click <strong>Auto-map with AI</strong> above to fill automatically, or copy the prompt below into ChatGPT, Gemini, or Claude and paste the JSON reply back here.
                       </p>
                       <div className="flex flex-wrap gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={aiSuggest.isPending}
-                          onClick={handleAutoMapWithAi}
-                        >
-                          <Sparkles className="size-3.5" />
-                          {aiSuggest.isPending ? "Auto-mapping…" : "Auto-map with AI"}
-                        </Button>
                         <Button type="button" size="sm" variant="outline" onClick={() => void handleCopyPrompt()}>
                           {copiedPrompt ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
                           {copiedPrompt ? "Copied AI prompt" : "Copy AI prompt"}

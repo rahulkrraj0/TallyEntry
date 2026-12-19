@@ -32,6 +32,7 @@ describe("nav config", () => {
       "/platform-admin/payments",
       "/platform-admin/import-reviews",
       "/platform-admin/unsupported-files",
+      "/platform-admin/ai",
       "/platform-admin/referrals",
       "/platform-admin/audit",
       "/platform-admin/database",
