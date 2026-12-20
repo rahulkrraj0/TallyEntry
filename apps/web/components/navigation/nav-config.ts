@@ -80,8 +80,7 @@ export const NAV_SECTIONS: NavSection[] = [
         label: "Dashboard",
         href: "/dashboard",
         icon: "LayoutDashboard",
-        availability: "partial",
-        missing: "Combined accounting figures and charts are not assembled on the dashboard yet. Detailed reports are available.",
+        availability: "supported",
       },
       { label: "Companies", href: "/companies", icon: "Building2", availability: "supported", phase: 2 },
       {

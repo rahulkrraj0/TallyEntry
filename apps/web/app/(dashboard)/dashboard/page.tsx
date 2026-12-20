@@ -12,7 +12,7 @@ export default function DashboardPage() {
     <>
       <PageHeader
         title="Dashboard"
-        description="Connector health and recent operations from your selected Tally company."
+        description="Live accounting totals, connector health, and recent operations from your selected Tally company."
       />
       <div className="space-y-6">
         <FigureCards />
