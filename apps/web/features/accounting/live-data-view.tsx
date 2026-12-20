@@ -316,8 +316,10 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
   const rows = data ? collectRows(data, config.rowPaths) : [];
   const visibleRows = rows;
   const columns = Array.from(new Set(rows.flatMap((row) => Object.keys(row)))).filter((column) => {
+    const leaf = column.split(".").pop()?.toLowerCase().replace(/[_\s-]/g, "") ?? "";
+    if (leaf === "guid" || leaf.endsWith("guid")) return false;
     if (!isVoucherView) return true;
-    return !["guid", "voucherguid", "iscancelled", "isoptional"].includes(column.toLowerCase().replace(/[_\s-]/g, ""));
+    return !["iscancelled", "isoptional"].includes(leaf);
   });
   const tableWidth = columns.reduce((width, column) => width + (columnWidths[column] ?? defaultColumnWidth(column)), isCatalogCrud ? 96 : 0);
   const metrics = data
