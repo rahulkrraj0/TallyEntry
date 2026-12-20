@@ -263,12 +263,18 @@ async def call_chat_completion(
     choices = data.get("choices") or []
     if not choices:
         raise AIProviderError("bad_output", "Provider returned no completion choices.")
-    content = (choices[0].get("message") or {}).get("content")
+    msg = choices[0].get("message") or {}
+    content = msg.get("content")
     if isinstance(content, list):
         text = "\n".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
     else:
         text = str(content or "")
     if not text.strip():
+        if msg.get("reasoning") or msg.get("reasoning_details"):
+            raise AIProviderError(
+                "bad_output",
+                "This reasoning model used all max_tokens thinking before returning an answer. Choose a non-reasoning model (recommended for speed & tokens) or retry.",
+            )
         raise AIProviderError("bad_output", "Provider returned an empty response.")
 
     usage = data.get("usage") or {}

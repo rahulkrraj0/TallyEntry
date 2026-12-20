@@ -375,7 +375,7 @@ async def test_key(
             model=model,
             provider=row.provider,
             messages=[{"role": "user", "content": 'Reply with JSON: {"ok":true}'}],
-            max_tokens=16,
+            max_tokens=256,
             temperature=0.0,
             json_mode=True,
             data_collection_policy=settings_row.data_collection_policy,
@@ -784,7 +784,7 @@ async def suggest_template(
                     {"role": "user", "content": user_prompt},
                 ],
                 is_vision=False,
-                max_tokens=450,
+                max_tokens=1200,
                 estimated_reserve_credits=_ESTIMATE_TEMPLATE_CREDITS,
             )
         except AllKeysExhaustedError as exc:
