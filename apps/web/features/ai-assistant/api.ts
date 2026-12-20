@@ -121,6 +121,9 @@ export const suggestTemplateOutSchema = z.object({
   warnings: z.array(z.string()),
   dry_run_valid: z.boolean(),
   dry_run_errors: z.array(z.string()),
+  auto_saved: z.boolean().optional().default(false),
+  saved_template_id: z.string().nullable().optional(),
+  saved_template_name: z.string().nullable().optional(),
   usage: aiUsageSummarySchema,
 });
 
@@ -354,6 +357,7 @@ export function useAiSuggestTemplate(companyId: string) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["ai", "wallet"] });
       void qc.invalidateQueries({ queryKey: ["ai", "transactions"] });
+      void qc.invalidateQueries({ queryKey: ["companies", companyId, "import-templates"] });
     },
   });
 }
@@ -367,6 +371,7 @@ export function useAiOcrDocument(companyId: string, documentId: string) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["ai", "wallet"] });
       void qc.invalidateQueries({ queryKey: ["ai", "transactions"] });
+      void qc.invalidateQueries({ queryKey: ["companies", companyId, "import-templates"] });
     },
   });
 }
@@ -383,6 +388,7 @@ export function useAiExtractDrafts(companyId: string, documentId: string) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["ai", "wallet"] });
       void qc.invalidateQueries({ queryKey: ["ai", "transactions"] });
+      void qc.invalidateQueries({ queryKey: ["companies", companyId, "import-templates"] });
     },
   });
 }

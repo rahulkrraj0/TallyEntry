@@ -241,6 +241,9 @@ class SuggestTemplateOut(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     dry_run_valid: bool = False
     dry_run_errors: list[str] = Field(default_factory=list)
+    auto_saved: bool = False
+    saved_template_id: uuid.UUID | None = None
+    saved_template_name: str | None = None
     usage: AIUsageSummary
 
 

@@ -260,8 +260,21 @@ export function ImportTemplateEditor({
       {
         onSuccess: (res) => {
           setMapping((current) => ({ ...current, ...res.mapping }));
-          if (!name.trim() && res.suggested_name) {
-            setName(res.suggested_name);
+          const resolvedName = res.saved_template_name || res.suggested_name;
+          if (resolvedName) {
+            setName(resolvedName);
+          }
+          if (res.auto_saved && res.saved_template_id && !editingTemplate) {
+            const savedObj: ImportTemplate = {
+              id: res.saved_template_id,
+              name: resolvedName || "AI Format",
+              kind,
+              file_format: inspected.file_format,
+              mapping: res.mapping,
+              created_at: new Date().toISOString(),
+            };
+            setEditingTemplate(savedObj);
+            onCreated?.(savedObj);
           }
           const appliedCount = Object.keys(res.mapping).length;
           const costNote = res.usage.cached
@@ -270,7 +283,9 @@ export function ImportTemplateEditor({
               ? "your API key · 0 platform credits"
               : `${res.usage.credits_charged} credits used`;
           setAiStatus(
-            `Auto-mapped ${appliedCount} field${appliedCount === 1 ? "" : "s"} (${res.usage.model || "AI"} · ${costNote}). Review and click ${isEditing ? "Save changes" : "Save format"}.`,
+            res.auto_saved && resolvedName
+              ? `Auto-saved format "${resolvedName}" (${appliedCount} fields · ${res.usage.model || "AI"} · ${costNote}). Future uploads of this format will cost 0 AI tokens! Edit below and click Save changes if needed.`
+              : `Auto-mapped ${appliedCount} field${appliedCount === 1 ? "" : "s"} (${res.usage.model || "AI"} · ${costNote}). Fix any check below and click ${isEditing ? "Save changes" : "Save format"}.`,
           );
           const warnings = [...res.warnings];
           if (!res.dry_run_valid && res.dry_run_errors.length) {

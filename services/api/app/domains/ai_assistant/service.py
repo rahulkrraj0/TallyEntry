@@ -48,7 +48,9 @@ from app.domains.import_templates import (
     BANK_FIELDS,
     INVOICE_FIELDS,
     PDF_INVOICE_FIELDS,
+    ImportTemplate,
     TemplateCreate,
+    _normalized_mapping,
     inspect_bytes,
     validate_mapping,
 )
@@ -702,6 +704,57 @@ def _dry_run_template_on_document(
         return False, [str(exc)[:240]]
 
 
+async def _auto_save_template(
+    ctx: CompanyContext,
+    *,
+    kind: str,
+    file_format: str,
+    suggested_name: str,
+    mapping: dict[str, str],
+) -> tuple[uuid.UUID | None, str | None, bool]:
+    """Save a valid AI-generated mapping as a reusable ImportTemplate (deduping exact mappings & name collisions)."""
+    try:
+        existing_rows = (
+            await ctx.session.execute(
+                select(ImportTemplate).where(
+                    ImportTemplate.organization_id == ctx.company.organization_id,
+                    ImportTemplate.company_id == ctx.company.id,
+                    ImportTemplate.kind == kind,
+                )
+            )
+        ).scalars().all()
+        norm_new = _normalized_mapping(mapping)
+        existing_names = {row.name.strip().casefold() for row in existing_rows}
+        for row in existing_rows:
+            if row.file_format == file_format and _normalized_mapping(row.mapping) == norm_new:
+                return row.id, row.name, True
+
+        base_name = (suggested_name or "AI Format").strip()[:90]
+        candidate = base_name
+        suffix = 2
+        while candidate.casefold() in existing_names:
+            tag = f" ({suffix})"
+            candidate = base_name[: 100 - len(tag)].rstrip() + tag
+            suffix += 1
+
+        row = ImportTemplate(
+            organization_id=ctx.company.organization_id,
+            company_id=ctx.company.id,
+            created_by=ctx.user.user_id,
+            name=candidate,
+            kind=kind,
+            file_format=file_format,
+            mapping={k: v.strip() for k, v in mapping.items() if v.strip()},
+        )
+        ctx.session.add(row)
+        await ctx.session.commit()
+        await ctx.session.refresh(row)
+        return row.id, row.name, True
+    except Exception:
+        await ctx.session.rollback()
+        return None, None, False
+
+
 async def suggest_template(
     ctx: CompanyContext,
     body: s.SuggestTemplateRequest,
@@ -743,6 +796,15 @@ async def suggest_template(
     cached = await _cache_get(ctx.session, organization_id=org_id, cache_key=cache_key, task="template_map")
     if cached is not None:
         payload = cached.response_json or {}
+        c_name = str(payload.get("suggested_name") or "AI Suggested Format")
+        c_mapping = dict(payload.get("mapping") or {})
+        c_dry_valid = bool(payload.get("dry_run_valid", True))
+        saved_id = saved_name = None
+        auto_saved = False
+        if c_dry_valid and c_mapping:
+            saved_id, saved_name, auto_saved = await _auto_save_template(
+                ctx, kind=body.kind, file_format=file_format, suggested_name=c_name, mapping=c_mapping
+            )
         await _record_cache_hit_log(
             ctx.session,
             organization_id=org_id,
@@ -752,11 +814,14 @@ async def suggest_template(
             model=cached.model,
         )
         return s.SuggestTemplateOut(
-            suggested_name=str(payload.get("suggested_name") or "AI Suggested Format"),
-            mapping=dict(payload.get("mapping") or {}),
+            suggested_name=saved_name or c_name,
+            mapping=c_mapping,
             warnings=list(payload.get("warnings") or []),
-            dry_run_valid=bool(payload.get("dry_run_valid", True)),
+            dry_run_valid=c_dry_valid,
             dry_run_errors=list(payload.get("dry_run_errors") or []),
+            auto_saved=auto_saved,
+            saved_template_id=saved_id,
+            saved_template_name=saved_name,
             usage=s.AIUsageSummary(model=cached.model, key_owner_type="cache", cached=True),
         )
 
@@ -840,12 +905,25 @@ async def suggest_template(
                     model=last_model,
                     response_json=cache_payload,
                 )
+                saved_id = saved_name = None
+                auto_saved = False
+                if dry_valid:
+                    saved_id, saved_name, auto_saved = await _auto_save_template(
+                        ctx,
+                        kind=body.kind,
+                        file_format=file_format,
+                        suggested_name=suggested_name,
+                        mapping=mapping,
+                    )
                 return s.SuggestTemplateOut(
-                    suggested_name=suggested_name,
+                    suggested_name=saved_name or suggested_name,
                     mapping=mapping,
                     warnings=warnings,
                     dry_run_valid=dry_valid,
                     dry_run_errors=dry_errors,
+                    auto_saved=auto_saved,
+                    saved_template_id=saved_id,
+                    saved_template_name=saved_name,
                     usage=s.AIUsageSummary(
                         model=last_model,
                         key_owner_type=last_owner,
