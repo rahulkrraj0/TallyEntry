@@ -544,7 +544,7 @@ async def execute_with_fallback(
         raise AllKeysExhaustedError(
             402
             if any(f.status == "exhausted" for f in failures)
-            else 502
+            else 422
             if any(f.status == "bad_output" for f in failures)
             else 503,
             _format_exhausted_message(failures, wallet_empty=False, has_byok=bool(byok_keys)),

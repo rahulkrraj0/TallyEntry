@@ -222,6 +222,9 @@ async def call_chat_completion(
         payload["response_format"] = {"type": "json_object"}
     if provider == "openrouter" and data_collection_policy == "deny":
         payload["provider"] = {"data_collection": "deny"}
+    # Gemini OpenAI-compat models default to heavy hidden thinking; cap it to "low" for fast, token-efficient OCR/JSON.
+    if "generativelanguage.googleapis.com" in safe_base_url:
+        payload["reasoning_effort"] = "low"
 
     started = time.monotonic()
     timeout = timeout_seconds or settings.ai_timeout_seconds
@@ -229,12 +232,18 @@ async def call_chat_completion(
         # follow_redirects=False blocks 302 redirect SSRF into internal/metadata hosts.
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             resp = await client.post(endpoint, headers=headers, json=payload)
-            # Some models reject response_format or provider.data_collection; retry once stripped on 400.
-            if resp.status_code == 400 and ("response_format" in payload or "provider" in payload):
+            # Some models reject response_format, provider.data_collection, or reasoning_effort; retry once stripped on 400.
+            if resp.status_code == 400 and (
+                "response_format" in payload or "provider" in payload or "reasoning_effort" in payload
+            ):
                 lower = resp.text.lower()
-                if "response_format" in lower or "data_collection" in lower or "provider" in lower or "json_object" in lower:
+                if any(
+                    k in lower
+                    for k in ("response_format", "data_collection", "provider", "json_object", "reasoning_effort", "reasoning")
+                ):
                     payload.pop("response_format", None)
                     payload.pop("provider", None)
+                    payload.pop("reasoning_effort", None)
                     resp = await client.post(endpoint, headers=headers, json=payload)
     except httpx.TimeoutException as exc:
         raise AIProviderError("transient", "Provider request timed out.", retry_after_seconds=60) from exc

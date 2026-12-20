@@ -965,7 +965,7 @@ async def transcribe_handwritten_document(
                     },
                 ],
                 is_vision=True,
-                max_tokens=4096,
+                max_tokens=8192,
                 estimated_reserve_credits=_ESTIMATE_OCR_CREDITS_PER_PAGE,
             )
         except AllKeysExhaustedError as exc:
