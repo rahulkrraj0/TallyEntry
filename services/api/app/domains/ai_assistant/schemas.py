@@ -249,7 +249,9 @@ class SuggestTemplateOut(BaseModel):
 
 class AIOcrRequest(BaseModel):
     images: list[str] = Field(default_factory=list, max_length=20)
-    max_pages: int = Field(default=5, ge=1, le=20)
+    max_pages: int = Field(default=20, ge=1, le=20)
+    page_offset: int = Field(default=0, ge=0, le=19)
+    append: bool = False
 
 
 class AIOcrOut(BaseModel):

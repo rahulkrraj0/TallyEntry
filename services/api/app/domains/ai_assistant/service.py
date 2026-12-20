@@ -955,41 +955,20 @@ async def transcribe_handwritten_document(
     settings_row = await ensure_settings(ctx.session)
     cfg = get_settings()
     org_id = ctx.company.organization_id
-    max_pages = min(body.max_pages, int(settings_row.max_vision_pages))
+    max_pages = min(20, max(1, int(settings_row.max_vision_pages)))
 
-    cache_key = preprocess.bytes_sha256(f"ocr:{doc.sha256}:{max_pages}".encode("utf-8"))
-    cached = await _cache_get(ctx.session, organization_id=org_id, cache_key=cache_key, task="ocr_handwritten")
-    if cached is not None:
-        pages = list(cached.response_json.get("pages") or [])
-        is_hw = bool(cached.response_json.get("is_handwritten", True))
-        if pages:
-            state = dict(doc.import_state or {})
-            state[documents_service.OCR_PAGES_KEY] = pages
-            state["_ocr_source"] = "openrouter_cache"
-            state["_is_handwritten"] = is_hw
-            doc.import_state = state
-            await ctx.session.commit()
-        await _record_cache_hit_log(
-            ctx.session,
-            organization_id=org_id,
-            company_id=ctx.company.id,
-            user_id=ctx.user.user_id,
-            task="ocr_handwritten",
-            model=cached.model,
-        )
-        return s.AIOcrOut(
-            document_id=doc.id,
-            pages=pages,
-            is_handwritten=is_hw,
-            usage=s.AIUsageSummary(model=cached.model, key_owner_type="cache", cached=True),
+    if body.page_offset >= max_pages:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            f"At most {max_pages} pages can be read with AI OCR per PDF.",
         )
 
     image_urls: list[str] = []
     if body.images:
-        if len(body.images) > max_pages:
+        if body.page_offset + len(body.images) > max_pages:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
-                f"At most {max_pages} pages can be read with AI OCR per request.",
+                f"At most {max_pages} pages can be read with AI OCR per PDF.",
             )
         for img in body.images:
             try:
@@ -1021,9 +1000,34 @@ async def transcribe_handwritten_document(
     total_credits = 0
     total_latency = 0
     last_model = ""
-    last_owner = "platform"
+    last_owner = "cache"
+    all_cached = True
 
-    for data_url in image_urls:
+    for idx, data_url in enumerate(image_urls):
+        page_num = body.page_offset + idx + 1
+        page_cache_key = preprocess.bytes_sha256(f"ocr-page:{doc.sha256}:{page_num}".encode("utf-8"))
+        cached = await _cache_get(ctx.session, organization_id=org_id, cache_key=page_cache_key, task="ocr_handwritten")
+        if cached is not None:
+            cached_text = str((cached.response_json or {}).get("text") or "").strip()
+            if not cached_text:
+                cached_pages = list((cached.response_json or {}).get("pages") or [])
+                cached_text = str(cached_pages[0]).strip() if cached_pages else ""
+            if cached_text:
+                if (cached.response_json or {}).get("is_handwritten"):
+                    is_handwritten = True
+                pages_out.append(cached_text)
+                last_model = cached.model
+                await _record_cache_hit_log(
+                    ctx.session,
+                    organization_id=org_id,
+                    company_id=ctx.company.id,
+                    user_id=ctx.user.user_id,
+                    task="ocr_handwritten",
+                    model=cached.model,
+                )
+                continue
+
+        all_cached = False
         try:
             outcome = await execute_with_fallback(
                 ctx.session,
@@ -1056,43 +1060,57 @@ async def transcribe_handwritten_document(
         last_model = outcome.result.model
         last_owner = outcome.key_owner_type
 
+        page_is_hw = False
         try:
             parsed_json = extract_first_json_object(outcome.result.text)
-            text = scrub_secrets(sanitize_untrusted_text(str(parsed_json.get("text") or "").strip(), max_len=_MAX_OCR_PAGE_CHARS))
-            if parsed_json.get("is_handwritten"):
-                is_handwritten = True
+            text = scrub_secrets(
+                sanitize_untrusted_text(str(parsed_json.get("text") or "").strip(), max_len=_MAX_OCR_PAGE_CHARS)
+            )
+            page_is_hw = bool(parsed_json.get("is_handwritten"))
         except AIProviderError:
             text = scrub_secrets(sanitize_untrusted_text(outcome.result.text.strip(), max_len=_MAX_OCR_PAGE_CHARS))
         if not text:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "AI OCR could not read any text from the image.")
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"AI OCR could not read any text from page {page_num}.",
+            )
+        if page_is_hw:
+            is_handwritten = True
         pages_out.append(text)
+        await _cache_set(
+            ctx.session,
+            organization_id=org_id,
+            cache_key=page_cache_key,
+            task="ocr_handwritten",
+            model=last_model,
+            response_json={"text": text, "pages": [text], "is_handwritten": page_is_hw},
+        )
 
     state = dict(doc.import_state or {})
-    state[documents_service.OCR_PAGES_KEY] = pages_out
-    state["_ocr_source"] = "openrouter"
-    state["_is_handwritten"] = is_handwritten
+    if body.append and isinstance(state.get(documents_service.OCR_PAGES_KEY), list):
+        merged = list(state[documents_service.OCR_PAGES_KEY])
+        # Replace/extend cleanly starting at page_offset so retries never duplicate pages.
+        merged = merged[: body.page_offset] + pages_out
+        state[documents_service.OCR_PAGES_KEY] = merged
+        state["_is_handwritten"] = bool(state.get("_is_handwritten")) or is_handwritten
+    else:
+        state[documents_service.OCR_PAGES_KEY] = pages_out
+        state["_is_handwritten"] = is_handwritten
+    state["_ocr_source"] = "openrouter_cache" if all_cached else "openrouter"
     doc.import_state = state
     await ctx.session.commit()
 
-    await _cache_set(
-        ctx.session,
-        organization_id=org_id,
-        cache_key=cache_key,
-        task="ocr_handwritten",
-        model=last_model,
-        response_json={"pages": pages_out, "is_handwritten": is_handwritten},
-    )
     return s.AIOcrOut(
         document_id=doc.id,
-        pages=pages_out,
-        is_handwritten=is_handwritten,
+        pages=list(state[documents_service.OCR_PAGES_KEY]),
+        is_handwritten=bool(state["_is_handwritten"]),
         usage=s.AIUsageSummary(
             model=last_model,
-            key_owner_type=last_owner,
+            key_owner_type="cache" if all_cached else last_owner,
             prompt_tokens=total_prompt,
             completion_tokens=total_completion,
             credits_charged=total_credits,
-            cached=False,
+            cached=all_cached,
             latency_ms=total_latency,
         ),
     )

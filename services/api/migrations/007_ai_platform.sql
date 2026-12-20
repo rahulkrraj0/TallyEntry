@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS ai_settings (
     default_fallback_model VARCHAR(160) NOT NULL DEFAULT '',
     data_collection_policy VARCHAR(16) NOT NULL DEFAULT 'deny',
     max_user_keys INTEGER NOT NULL DEFAULT 5,
-    max_vision_pages INTEGER NOT NULL DEFAULT 5,
+    max_vision_pages INTEGER NOT NULL DEFAULT 20,
     byok_requires_active_subscription BOOLEAN NOT NULL DEFAULT FALSE,
     upi_id VARCHAR(160) NOT NULL DEFAULT '',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

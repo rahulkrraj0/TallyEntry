@@ -96,7 +96,7 @@ class Settings(BaseSettings):
     openrouter_data_collection: str = "deny"
     ai_timeout_seconds: int = 45
     ai_max_image_bytes: int = 1_048_576  # 1 MiB per compressed image
-    ai_max_vision_pages: int = 5
+    ai_max_vision_pages: int = 20
     ai_daily_org_call_limit: int = 100
     ai_daily_org_credit_limit: int = 5000
     ai_site_url: str = "https://tallyentry.com"

@@ -66,6 +66,7 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
   const [defaultVision, setDefaultVision] = useState("");
   const [defaultFallback, setDefaultFallback] = useState("");
   const [dataCollectionPolicy, setDataCollectionPolicy] = useState<"deny" | "allow">("deny");
+  const [maxVisionPages, setMaxVisionPages] = useState("20");
   const [upiId, setUpiId] = useState("");
   const [byokSubOnly, setByokSubOnly] = useState(false);
 
@@ -84,6 +85,7 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
     setDefaultVision(settings.data.default_vision_model);
     setDefaultFallback(settings.data.default_fallback_model);
     setDataCollectionPolicy(settings.data.data_collection_policy === "allow" ? "allow" : "deny");
+    setMaxVisionPages(String(settings.data.max_vision_pages));
     setUpiId(settings.data.upi_id);
     setByokSubOnly(settings.data.byok_requires_active_subscription);
   }, [settings.data]);
@@ -316,6 +318,7 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
                 default_vision_model: defaultVision.trim(),
                 default_fallback_model: defaultFallback.trim(),
                 data_collection_policy: dataCollectionPolicy,
+                max_vision_pages: Math.min(20, Math.max(1, Number(maxVisionPages) || 20)),
                 upi_id: upiId.trim(),
                 byok_requires_active_subscription: byokSubOnly,
               });
@@ -363,6 +366,10 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
                 <option value="deny">deny — Strict privacy / ZDR (paid models)</option>
                 <option value="allow">allow — Required for most :free models</option>
               </select>
+            </label>
+            <label className="grid gap-1 text-xs">
+              Max AI OCR pages / PDF (1–20)
+              <Input type="number" min={1} max={20} value={maxVisionPages} onChange={(e) => setMaxVisionPages(e.target.value)} />
             </label>
             <label className="flex items-center gap-2 pt-5 text-xs">
               <input type="checkbox" checked={byokSubOnly} onChange={(e) => setByokSubOnly(e.target.checked)} />

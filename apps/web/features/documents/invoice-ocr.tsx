@@ -13,6 +13,7 @@ const TESSERACT_SCRIPT = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/t
 const PDFJS_SCRIPT = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
 const PDFJS_WORKER = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 const IMAGE_EXTENSIONS = /\.(png|jpe?g|webp)$/i;
+const MAX_AI_OCR_PAGES = 20;
 
 type PdfPage = {
   getViewport: (options: { scale: number }) => { width: number; height: number };
@@ -194,14 +195,19 @@ export function InvoiceOcr({
     setError(null);
     let pdf: PdfDocument | null = null;
     try {
-      setProgress("Compressing page(s) for token-efficient AI OCR…");
+      setProgress("Loading file for AI OCR…");
       const source = await fetch(
         `/api/v1/companies/${companyId}/documents/${document.id}/download`,
         { credentials: "include" },
       );
       if (!source.ok) throw new Error(`Could not read the invoice file (${source.status}).`);
       const bytes = await source.arrayBuffer();
-      const images: string[] = [];
+      let totalCredits = 0;
+      let cachedPages = 0;
+      let anyHandwritten = false;
+      let pdfTotalPages = 1;
+      let processedPages = 1;
+
       if (isImage) {
         const image = await createImageBitmap(new Blob([bytes]));
         const canvas = window.document.createElement("canvas");
@@ -211,32 +217,53 @@ export function InvoiceOcr({
         if (!ctx) throw new Error("Could not prepare image for AI OCR.");
         ctx.drawImage(image, 0, 0);
         image.close();
-        images.push(await compressCanvasForAi(canvas));
+        const compressed = await compressCanvasForAi(canvas);
         canvas.width = 0;
         canvas.height = 0;
+        setProgress("Reading image with AI…");
+        const result = await aiOcr.mutateAsync({ images: [compressed], max_pages: MAX_AI_OCR_PAGES, page_offset: 0, append: false });
+        totalCredits += result.usage.credits_charged;
+        if (result.usage.cached) cachedPages += 1;
+        if (result.is_handwritten) anyHandwritten = true;
       } else {
         const globals = window as OcrGlobals;
         await loadScript(PDFJS_SCRIPT);
         if (!globals.pdfjsLib) throw new Error("The PDF page reader did not load.");
         globals.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
         pdf = await globals.pdfjsLib.getDocument({ data: new Uint8Array(bytes) }).promise;
-        const pageCount = Math.min(pdf.numPages, 5);
-        for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-          setProgress(`Compressing page ${pageNumber} of ${pageCount} for AI OCR…`);
+        pdfTotalPages = pdf.numPages;
+        processedPages = Math.min(pdfTotalPages, MAX_AI_OCR_PAGES);
+        // Send 1 page per HTTP call to avoid Cloudflare timeouts on large multi-invoice PDFs & preserve partial progress.
+        for (let pageNumber = 1; pageNumber <= processedPages; pageNumber += 1) {
+          setProgress(`Reading page ${pageNumber} of ${processedPages} with AI…`);
           const canvas = await renderPdfPage(pdf, pageNumber);
-          images.push(await compressCanvasForAi(canvas));
+          const compressed = await compressCanvasForAi(canvas);
           canvas.width = 0;
           canvas.height = 0;
+          const result = await aiOcr.mutateAsync({
+            images: [compressed],
+            max_pages: MAX_AI_OCR_PAGES,
+            page_offset: pageNumber - 1,
+            append: pageNumber > 1,
+          });
+          totalCredits += result.usage.credits_charged;
+          if (result.usage.cached) cachedPages += 1;
+          if (result.is_handwritten) anyHandwritten = true;
         }
       }
-      setProgress("Reading handwritten / scanned text with OpenRouter AI…");
-      const result = await aiOcr.mutateAsync({ images, max_pages: images.length });
-      const costNote = result.usage.cached
-        ? "cache · 0 credits"
-        : result.usage.key_owner_type === "byok"
-          ? "your API key · 0 credits"
-          : `${result.usage.credits_charged} credits`;
-      setProgress(`AI OCR complete (${result.is_handwritten ? "handwritten detected · " : ""}${costNote}).`);
+      const truncatedNote =
+        pdfTotalPages > MAX_AI_OCR_PAGES
+          ? ` (first ${MAX_AI_OCR_PAGES} of ${pdfTotalPages} pages — split PDF for remaining pages)`
+          : "";
+      const costNote =
+        cachedPages === processedPages
+          ? "all cached · 0 credits"
+          : totalCredits > 0
+            ? `${totalCredits} credits total${cachedPages ? ` · ${cachedPages} cached` : ""}`
+            : `0 credits${cachedPages ? ` · ${cachedPages} cached` : ""}`;
+      setProgress(
+        `AI OCR complete: ${processedPages} page${processedPages === 1 ? "" : "s"}${anyHandwritten ? " · handwritten detected" : ""} (${costNote})${truncatedNote}.`,
+      );
       onSaved({ ...document, ocr_ready: true });
     } catch (reason) {
       setError(describeError(reason));
@@ -324,9 +351,11 @@ export function InvoiceOcr({
     return (
       <div className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${isLowConfidence ? "border-warning/50 bg-warning/10" : "bg-muted/20"}`}>
         <span className="text-muted-foreground">
-          {isLowConfidence
-            ? `Low OCR confidence (${ocrConfidence}%). This looks scanned or handwritten — AI OCR can transcribe it more accurately.`
-            : "Handwritten or misread bill? Re-read with OpenRouter Vision AI (uses compressed grayscale JPEG)."}
+          {progress && aiBusy
+            ? progress
+            : isLowConfidence
+              ? `Low OCR confidence (${ocrConfidence}%). This looks scanned or handwritten — AI OCR can transcribe up to ${MAX_AI_OCR_PAGES} pages accurately.`
+              : `Handwritten or multi-invoice scanned PDF? Read up to ${MAX_AI_OCR_PAGES} pages with Vision AI (compressed grayscale JPEG).`}
         </span>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" size="sm" variant={isLowConfidence ? "default" : "outline"} disabled={aiBusy || aiOcr.isPending} onClick={() => void runAiOcr()}>

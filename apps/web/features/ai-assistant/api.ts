@@ -366,7 +366,7 @@ export function useAiOcrDocument(companyId: string, documentId: string) {
   const qc = useQueryClient();
   return useMutation({
     retry: NO_MUTATION_RETRY,
-    mutationFn: (body: { images?: string[]; max_pages?: number }) =>
+    mutationFn: (body: { images?: string[]; max_pages?: number; page_offset?: number; append?: boolean }) =>
       apiRequest(`/companies/${companyId}/documents/${documentId}/ai/ocr`, aiOcrOutSchema, { method: "POST", body }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["ai", "wallet"] });

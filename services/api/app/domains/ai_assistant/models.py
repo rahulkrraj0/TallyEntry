@@ -39,7 +39,7 @@ class AISettings(Base):
     default_fallback_model: Mapped[str] = mapped_column(String(160), default="")
     data_collection_policy: Mapped[str] = mapped_column(String(16), default="deny")
     max_user_keys: Mapped[int] = mapped_column(Integer, default=5)
-    max_vision_pages: Mapped[int] = mapped_column(Integer, default=5)
+    max_vision_pages: Mapped[int] = mapped_column(Integer, default=20)
     byok_requires_active_subscription: Mapped[bool] = mapped_column(Boolean, default=False)
     upi_id: Mapped[str] = mapped_column(String(160), default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
