@@ -879,7 +879,7 @@ async def transcribe_handwritten_document(
     org_id = ctx.company.organization_id
     max_pages = min(body.max_pages, int(settings_row.max_vision_pages))
 
-    cache_key = f"ocr:{doc.sha256}:{max_pages}"
+    cache_key = preprocess.bytes_sha256(f"ocr:{doc.sha256}:{max_pages}".encode("utf-8"))
     cached = await _cache_get(ctx.session, organization_id=org_id, cache_key=cache_key, task="ocr_handwritten")
     if cached is not None:
         pages = list(cached.response_json.get("pages") or [])
