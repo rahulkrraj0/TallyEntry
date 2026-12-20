@@ -325,11 +325,11 @@ export function AiSettingsView() {
             ) : null}
             <label className="grid gap-1 text-sm">
               Text model (optional)
-              <Input value={textModel} onChange={(e) => setTextModel(e.target.value)} placeholder="google/gemini-2.0-flash-001" />
+              <Input value={textModel} onChange={(e) => setTextModel(e.target.value)} placeholder="google/gemini-2.5-flash" />
             </label>
             <label className="grid gap-1 text-sm">
               Vision model (optional)
-              <Input value={visionModel} onChange={(e) => setVisionModel(e.target.value)} placeholder="google/gemini-2.0-flash-001" />
+              <Input value={visionModel} onChange={(e) => setVisionModel(e.target.value)} placeholder="google/gemini-2.5-flash" />
             </label>
             <div className="sm:col-span-2">
               <Button type="submit" size="sm" disabled={createKey.isPending || !label.trim() || !apiKey.trim()}>

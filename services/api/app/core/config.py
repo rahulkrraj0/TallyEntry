@@ -90,8 +90,8 @@ class Settings(BaseSettings):
     ai_key_encryption_key: str = ""
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    openrouter_text_model: str = "google/gemini-2.0-flash-001"
-    openrouter_vision_model: str = "google/gemini-2.0-flash-001"
+    openrouter_text_model: str = "google/gemini-2.5-flash"
+    openrouter_vision_model: str = "google/gemini-2.5-flash"
     openrouter_fallback_model: str = ""
     openrouter_data_collection: str = "deny"
     ai_timeout_seconds: int = 45

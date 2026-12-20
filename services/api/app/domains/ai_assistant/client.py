@@ -155,6 +155,18 @@ def _classify_http_error(resp: httpx.Response) -> AIProviderError:
             status_code=status_code,
             retry_after_seconds=retry_after or 60,
         )
+    if status_code == 404:
+        if "data policy" in lower or "data_collection" in lower or "privacy" in lower:
+            return AIProviderError(
+                "bad_output",
+                "No endpoint matched this model under your data-collection policy (HTTP 404). Pick a ZDR-compatible model or adjust data_collection_policy in Admin -> AI & Credits.",
+                status_code=404,
+            )
+        return AIProviderError(
+            "bad_output",
+            "Model ID not found or retired on provider (HTTP 404). Update Default text/vision model in Admin -> AI & Credits (e.g. google/gemini-2.5-flash).",
+            status_code=404,
+        )
     if status_code >= 500:
         return AIProviderError(
             "transient",

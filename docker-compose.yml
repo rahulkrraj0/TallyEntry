@@ -58,8 +58,8 @@ services:
       TALLYENTRY_UNSUPPORTED_FILES_DIR: /data/documents/unsupported
       TALLYENTRY_AI_KEY_ENCRYPTION_KEY: "${AI_KEY_ENCRYPTION_KEY:-}"
       TALLYENTRY_OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
-      TALLYENTRY_OPENROUTER_TEXT_MODEL: "${OPENROUTER_TEXT_MODEL:-google/gemini-2.0-flash-001}"
-      TALLYENTRY_OPENROUTER_VISION_MODEL: "${OPENROUTER_VISION_MODEL:-google/gemini-2.0-flash-001}"
+      TALLYENTRY_OPENROUTER_TEXT_MODEL: "${OPENROUTER_TEXT_MODEL:-google/gemini-2.5-flash}"
+      TALLYENTRY_OPENROUTER_VISION_MODEL: "${OPENROUTER_VISION_MODEL:-google/gemini-2.5-flash}"
       # Bank engine lives in ./bank-engine and is mounted below; this makes `import tallyentry_bank_engine` work.
       PYTHONPATH: /srv/bank-engine
     volumes:
