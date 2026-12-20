@@ -245,8 +245,8 @@ async def _try_pool(
                 )
 
             failures.append(AttemptFailure(owner_label, key.label, exc.kind, exc.message))
-            if exc.kind == "bad_output":
-                # Do not burn all other keys on a malformed request.
+            if exc.kind == "bad_output" and exc.status_code != 404:
+                # Do not burn all other keys on a malformed request (but DO fail over on provider/model 404).
                 break
     return None
 

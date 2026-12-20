@@ -51,6 +51,8 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
 
   // Key form
   const [label, setLabel] = useState("");
+  const [provider, setProvider] = useState<"openrouter" | "openai_compatible">("openrouter");
+  const [baseUrl, setBaseUrl] = useState("https://openrouter.ai/api/v1");
   const [apiKey, setApiKey] = useState("");
   const [textModel, setTextModel] = useState("");
   const [visionModel, setVisionModel] = useState("");
@@ -168,8 +170,9 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
                       {!item.is_enabled ? <Badge variant="neutral">Disabled</Badge> : null}
                     </div>
                     <p className="text-xs text-muted-foreground font-mono">
-                      {item.key_hint}
+                      {item.provider} · {item.key_hint}
                       {item.text_model ? ` · ${item.text_model}` : ""}
+                      {item.provider === "openai_compatible" ? ` · ${item.base_url}` : ""}
                     </p>
                     {item.last_error_message ? <p className="text-xs text-destructive">{item.last_error_message}</p> : null}
                   </div>
@@ -199,7 +202,7 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
               ))}
             </ul>
           ) : (
-            <p className="text-sm text-muted-foreground">No platform keys in DB yet. Add OpenRouter keys below to enable the fallback loop.</p>
+            <p className="text-sm text-muted-foreground">No platform keys in DB yet. Add OpenRouter or any OpenAI-compatible API key below (Gemini, OpenAI, Groq, DeepSeek, etc.).</p>
           )}
 
           <form
@@ -209,8 +212,8 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
               createKey.mutate(
                 {
                   label: label.trim(),
-                  provider: "openrouter",
-                  base_url: "https://openrouter.ai/api/v1",
+                  provider,
+                  base_url: provider === "openrouter" ? "https://openrouter.ai/api/v1" : baseUrl.trim(),
                   api_key: apiKey.trim(),
                   text_model: textModel.trim(),
                   vision_model: visionModel.trim(),
@@ -226,10 +229,65 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
               );
             }}
           >
-            <Input required value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Label (e.g. OpenRouter Account #1)" />
-            <Input required type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-or-v1-..." autoComplete="off" />
-            <Input value={textModel} onChange={(e) => setTextModel(e.target.value)} placeholder="Text model override (optional)" />
-            <Input value={visionModel} onChange={(e) => setVisionModel(e.target.value)} placeholder="Vision model override (optional)" />
+            <label className="grid gap-1 text-xs">
+              Label
+              <Input required value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. OpenRouter #1, Gemini Studio, Groq Backup" />
+            </label>
+            <label className="grid gap-1 text-xs">
+              Provider
+              <select
+                className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                value={provider}
+                onChange={(e) => {
+                  const val = e.target.value as "openrouter" | "openai_compatible";
+                  setProvider(val);
+                  if (val === "openrouter") {
+                    setBaseUrl("https://openrouter.ai/api/v1");
+                  } else if (baseUrl === "https://openrouter.ai/api/v1") {
+                    setBaseUrl("");
+                  }
+                }}
+              >
+                <option value="openrouter">OpenRouter</option>
+                <option value="openai_compatible">OpenAI-compatible HTTPS (Gemini, OpenAI, Groq, DeepSeek…)</option>
+              </select>
+            </label>
+            {provider === "openai_compatible" ? (
+              <div className="grid gap-1 text-xs sm:col-span-2">
+                <span>HTTPS Base URL (must not include `/chat/completions`)</span>
+                <Input
+                  required
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="https://generativelanguage.googleapis.com/v1beta/openai"
+                />
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {[
+                    { name: "Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai" },
+                    { name: "OpenAI", url: "https://api.openai.com/v1" },
+                    { name: "Groq", url: "https://api.groq.com/openai/v1" },
+                    { name: "DeepSeek", url: "https://api.deepseek.com/v1" },
+                    { name: "Mistral", url: "https://api.mistral.ai/v1" },
+                  ].map((preset) => (
+                    <Button key={preset.name} type="button" size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => setBaseUrl(preset.url)}>
+                      {preset.name}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            <label className="grid gap-1 text-xs sm:col-span-2">
+              API Key
+              <Input required type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk-... / AIza... / gsk_..." autoComplete="off" />
+            </label>
+            <label className="grid gap-1 text-xs">
+              Text model {provider === "openai_compatible" ? "(recommended)" : "(optional)"}
+              <Input value={textModel} onChange={(e) => setTextModel(e.target.value)} placeholder={provider === "openai_compatible" ? "e.g. gpt-4o-mini / gemini-2.5-flash" : "Text model override (optional)"} />
+            </label>
+            <label className="grid gap-1 text-xs">
+              Vision model {provider === "openai_compatible" ? "(recommended)" : "(optional)"}
+              <Input value={visionModel} onChange={(e) => setVisionModel(e.target.value)} placeholder={provider === "openai_compatible" ? "e.g. gpt-4o-mini / gemini-2.5-flash" : "Vision model override (optional)"} />
+            </label>
             <div className="sm:col-span-2">
               <Button type="submit" size="sm" disabled={createKey.isPending}>
                 <Plus className="size-3.5" /> Add platform key

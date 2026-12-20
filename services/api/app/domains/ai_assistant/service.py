@@ -390,7 +390,13 @@ async def test_key(
         await session.refresh(row)
         return s.AIKeyTestOut(ok=True, status="active", message=f"Connected ({res.model})", latency_ms=res.latency_ms, key=_key_out(row))
     except AIProviderError as exc:
-        row.status = "exhausted" if exc.kind == "exhausted" else "invalid" if exc.kind == "invalid" else "rate_limited"
+        if exc.kind == "exhausted":
+            row.status = "exhausted"
+        elif exc.kind == "invalid":
+            row.status = "invalid"
+        elif exc.kind in {"rate_limited", "transient"}:
+            row.status = "rate_limited"
+        # bad_output (e.g. wrong model ID or data-collection policy 404) leaves key status active
         row.last_error_code = str(exc.status_code or exc.kind)[:32]
         row.last_error_message = exc.message
         await session.commit()
