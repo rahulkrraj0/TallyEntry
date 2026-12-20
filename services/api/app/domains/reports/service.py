@@ -6,9 +6,11 @@ Sign conventions: Tally exports debit balances as NEGATIVE. Internally `dr` mean
 client is either a Balance (amount + Dr/Cr) or a natural-side amount (income, liabilities... positive on their own side).
 """
 
+import asyncio
+import time
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from fastapi import HTTPException, status
@@ -390,3 +392,142 @@ async def stock_report(ctx, *, start, end) -> s.StockReportOut:
         notes=["'reconciles' checks opening + inward - outward = closing from voucher stock lines; it is null when units differ.",
                "Opening quantity is Tally's opening for the period only if Tally evaluates items for the period start."],
     )
+
+
+# ------------------------------------------------------------------ lightweight dashboard summary
+
+_DASHBOARD_CACHE_TTL_SECONDS = 60.0
+_DASHBOARD_REFRESH_COOLDOWN_SECONDS = 10.0
+_dashboard_cache: dict[str, tuple[float, s.DashboardSummaryOut]] = {}
+_dashboard_locks: dict[str, asyncio.Lock] = {}
+
+
+def _dashboard_lock(company_key: str) -> asyncio.Lock:
+    lock = _dashboard_locks.get(company_key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _dashboard_locks[company_key] = lock
+    return lock
+
+
+def _compute_outstanding(rows: list[dict[str, str]], tree: GroupTree, *, group: str, kind: str) -> s.DashboardOutstandingSummary:
+    total_due = ZERO
+    total_adv = ZERO
+    party_count = 0
+    for r in rows:
+        if not tree.is_under(r.get("parent", ""), group):
+            continue
+        closing = parse_amount(r.get("closingbalance"))
+        due = -closing if kind == "receivable" else closing
+        if due == 0:
+            continue
+        party_count += 1
+        if due > 0:
+            total_due += due
+        else:
+            total_adv += -due
+    return s.DashboardOutstandingSummary(
+        total_due=total_due,
+        total_advance=total_adv,
+        net_due=total_due - total_adv,
+        party_count=party_count,
+    )
+
+
+def _compute_group_balance(rows: list[dict[str, str]], tree: GroupTree, *, groups: tuple[str, ...]) -> s.DashboardBalanceSummary:
+    total_tally = ZERO
+    count = 0
+    for r in rows:
+        if not any(tree.is_under(r.get("parent", ""), g) for g in groups):
+            continue
+        total_tally += parse_amount(r.get("closingbalance"))
+        count += 1
+    return s.DashboardBalanceSummary(balance=balance_from_tally(total_tally), ledger_count=count)
+
+
+def _summarize_vouchers(vouchers: list[dict]) -> s.DashboardRegisterSummary:
+    live = [v for v in vouchers if _is_live(v)]
+    return s.DashboardRegisterSummary(
+        total_amount=_sum(Decimal(v["amount"]) for v in live),
+        live_count=len(live),
+        cancelled_count=len(vouchers) - len(live),
+    )
+
+
+def _is_busy_or_cooldown(exc: HTTPException) -> bool:
+    detail = str(exc.detail).lower()
+    return exc.status_code in (503, 504) or "busy" in detail or "cooling down" in detail or "timed out" in detail
+
+
+async def dashboard_summary(ctx: CompanyContext, *, refresh: bool = False) -> s.DashboardSummaryOut:
+    """Fetch all 6 dashboard figures sequentially in 4 lightweight Tally reads, cached briefly per company."""
+    company_key = str(ctx.company.id)
+    now = time.monotonic()
+    ttl = _DASHBOARD_REFRESH_COOLDOWN_SECONDS if refresh else _DASHBOARD_CACHE_TTL_SECONDS
+
+    cached_entry = _dashboard_cache.get(company_key)
+    if cached_entry and (now - cached_entry[0]) < ttl:
+        return cached_entry[1].model_copy(update={"cached": True})
+
+    async with _dashboard_lock(company_key):
+        now = time.monotonic()
+        cached_entry = _dashboard_cache.get(company_key)
+        if cached_entry and (now - cached_entry[0]) < ttl:
+            return cached_entry[1].model_copy(update={"cached": True})
+
+        start, end = resolve_period(None, None)
+
+        # 1. Groups (once)
+        group_rows = await fetch_masters(ctx, "group")
+        tree = GroupTree(group_rows)
+
+        # 2. Ledgers (once) — feeds Receivables, Payables, Cash & Bank with zero cash/bank voucher scans
+        ledger_rows = await fetch_masters(ctx, "ledger")
+        receivables = _compute_outstanding(ledger_rows, tree, group="Sundry Debtors", kind="receivable")
+        payables = _compute_outstanding(ledger_rows, tree, group="Sundry Creditors", kind="payable")
+        cash = _compute_group_balance(ledger_rows, tree, groups=("Cash-in-Hand",))
+        bank = _compute_group_balance(ledger_rows, tree, groups=("Bank Accounts", "Bank OD A/c"))
+
+        # 3. Voucher types (once) — reused for both Sales & Purchases
+        vtype_rows = await fetch_masters(ctx, "voucher_type")
+        vtype_tree = GroupTree(vtype_rows)
+        sales_types = {"sales"}
+        sales_types.update(r["name"].lower() for r in vtype_rows if vtype_tree.primary(r["name"]).lower() == "sales")
+        purchase_types = {"purchase"}
+        purchase_types.update(r["name"].lower() for r in vtype_rows if vtype_tree.primary(r["name"]).lower() == "purchase")
+        combined_names = sorted(
+            {"Sales", "Purchase"}
+            | {r["name"] for r in vtype_rows if vtype_tree.primary(r["name"]).lower() in ("sales", "purchase")},
+            key=str.lower,
+        )
+
+        # 4. One compact summary voucher read for Sales + Purchases (no entries/lines)
+        sales_summary: s.DashboardRegisterSummary | None = None
+        purchase_summary: s.DashboardRegisterSummary | None = None
+        vouchers_error: str | None = None
+        try:
+            vouchers = await fetch_all_vouchers(ctx, start=start, end=end, types=combined_names, include_entries=False)
+            sales_v = [v for v in vouchers if v.get("voucher_type", "").lower() in sales_types]
+            purchase_v = [v for v in vouchers if v.get("voucher_type", "").lower() in purchase_types]
+            sales_summary = _summarize_vouchers(sales_v)
+            purchase_summary = _summarize_vouchers(purchase_v)
+        except HTTPException as exc:
+            if _is_busy_or_cooldown(exc):
+                raise
+            vouchers_error = str(exc.detail)
+
+        result = s.DashboardSummaryOut(
+            from_date=start,
+            to_date=end,
+            generated_at=datetime.now(timezone.utc).isoformat(),
+            cached=False,
+            sales=sales_summary,
+            purchases=purchase_summary,
+            vouchers_error=vouchers_error,
+            receivables=receivables,
+            payables=payables,
+            cash=cash,
+            bank=bank,
+        )
+        _dashboard_cache[company_key] = (time.monotonic(), result)
+        return result

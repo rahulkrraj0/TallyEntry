@@ -88,3 +88,18 @@ async def purchase_register(
 @router.get("/stock", response_model=s.StockReportOut, description="Stock by group: opening, inward, outward, closing." + _LAST31)
 async def stock_report(start: date | None = FROM, end: date | None = TO, ctx: CompanyContext = Depends(get_company_context)):
     return await connector_read(service.stock_report(ctx, start=start, end=end))
+
+
+@router.get(
+    "/dashboard-summary",
+    response_model=s.DashboardSummaryOut,
+    description=(
+        "All 6 dashboard figures fetched sequentially in 4 lightweight Tally reads "
+        "(groups, ledgers, voucher types, sales+purchase summaries) with short caching to avoid overloading Tally."
+    ),
+)
+async def dashboard_summary(
+    refresh: bool = Query(False, description="Bypass the 60s cache (still subject to a 10s cooldown)"),
+    ctx: CompanyContext = Depends(get_company_context),
+):
+    return await connector_read(service.dashboard_summary(ctx, refresh=refresh))

@@ -191,3 +191,36 @@ class StockReportOut(BaseModel):
     groups: list[StockReportGroup]
     total_closing_value: Decimal
     notes: list[str]
+
+
+# ---- lightweight dashboard summary ----
+class DashboardRegisterSummary(BaseModel):
+    total_amount: Decimal
+    live_count: int
+    cancelled_count: int
+
+
+class DashboardOutstandingSummary(BaseModel):
+    total_due: Decimal
+    total_advance: Decimal
+    net_due: Decimal
+    party_count: int
+
+
+class DashboardBalanceSummary(BaseModel):
+    balance: Balance
+    ledger_count: int
+
+
+class DashboardSummaryOut(BaseModel):
+    from_date: date
+    to_date: date
+    generated_at: str
+    cached: bool = False
+    sales: DashboardRegisterSummary | None = None
+    purchases: DashboardRegisterSummary | None = None
+    vouchers_error: str | None = None
+    receivables: DashboardOutstandingSummary
+    payables: DashboardOutstandingSummary
+    cash: DashboardBalanceSummary
+    bank: DashboardBalanceSummary

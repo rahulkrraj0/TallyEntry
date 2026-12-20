@@ -1,8 +1,9 @@
 "use client";
 
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, RefreshCw } from "lucide-react";
 import Link from "next/link";
+import { useState } from "react";
 import { z } from "zod";
 
 import { Badge } from "@/components/ui/badge";
@@ -13,50 +14,50 @@ import { useActiveCompany } from "@/features/companies/company-selector";
 import { useConnectors } from "@/features/connectors/api";
 import { apiRequest } from "@/lib/api/client";
 import { describeError } from "@/lib/api/errors";
-import { shouldRetryQuery } from "@/lib/api/retry";
 import { formatAmount, formatDate, formatRelative } from "@/lib/utils/format";
 
-import { isPositiveDecimal, summarizeBooks, type BalanceSide } from "./summary-math";
+import { isPositiveDecimal, type BalanceSide } from "./summary-math";
 
-const DASHBOARD_POLL_MS = 60_000;
-const DASHBOARD_STALE_MS = 30_000;
-
-const decimalSchema = z.string();
+const DASHBOARD_STALE_MS = 2 * 60_000;
 
 const balanceSchema = z.object({
-  amount: decimalSchema,
+  amount: z.string(),
   side: z.enum(["Dr", "Cr", ""]),
 });
 
 const registerSummarySchema = z.object({
-  from_date: z.string(),
-  to_date: z.string(),
-  total_amount: decimalSchema,
+  total_amount: z.string(),
+  live_count: z.number(),
   cancelled_count: z.number(),
-  total: z.number(),
 });
 
 const outstandingSummarySchema = z.object({
-  as_on: z.string().nullable(),
-  parties: z.array(z.unknown()),
-  total_due: decimalSchema,
-  total_advance: decimalSchema,
-  net_due: decimalSchema,
+  total_due: z.string(),
+  total_advance: z.string(),
+  net_due: z.string(),
+  party_count: z.number(),
 });
 
-const booksSummarySchema = z.object({
-  period: z.object({
-    from_date: z.string().nullable(),
-    to_date: z.string().nullable(),
-  }),
-  books: z.array(
-    z.object({
-      closing: balanceSchema,
-      tally_closing: balanceSchema.nullable(),
-      reconciles: z.boolean().nullable(),
-    }),
-  ),
+const balanceSummarySchema = z.object({
+  balance: balanceSchema,
+  ledger_count: z.number(),
 });
+
+const dashboardSummarySchema = z.object({
+  from_date: z.string(),
+  to_date: z.string(),
+  generated_at: z.string(),
+  cached: z.boolean().default(false),
+  sales: registerSummarySchema.nullable(),
+  purchases: registerSummarySchema.nullable(),
+  vouchers_error: z.string().nullable(),
+  receivables: outstandingSummarySchema,
+  payables: outstandingSummarySchema,
+  cash: balanceSummarySchema,
+  bank: balanceSummarySchema,
+});
+
+type DashboardSummary = z.infer<typeof dashboardSummarySchema>;
 
 interface SummaryCardProps {
   label: string;
@@ -64,11 +65,9 @@ interface SummaryCardProps {
   value?: string;
   side?: BalanceSide;
   subtitle?: string;
-  badgeLabel?: string;
-  badgeVariant?: "neutral" | "success" | "warning" | "destructive";
   loading?: boolean;
+  mutedStatus?: string;
   errorText?: string;
-  offline?: boolean;
 }
 
 function SummaryCard({
@@ -77,11 +76,9 @@ function SummaryCard({
   value,
   side,
   subtitle,
-  badgeLabel,
-  badgeVariant = "neutral",
   loading,
+  mutedStatus,
   errorText,
-  offline,
 }: SummaryCardProps) {
   return (
     <Link href={href} className="group block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -89,12 +86,10 @@ function SummaryCard({
         <CardContent className="space-y-2 p-5">
           <div className="flex items-center justify-between gap-2">
             <p className="text-xs font-medium text-muted-foreground">{label}</p>
-            {badgeLabel ? (
-              <Badge variant={badgeVariant}>{badgeLabel}</Badge>
-            ) : errorText ? (
-              <Badge variant="destructive">Error</Badge>
-            ) : offline ? (
-              <Badge variant="neutral">Offline</Badge>
+            {errorText ? (
+              <Badge variant="warning">Unavailable</Badge>
+            ) : mutedStatus ? (
+              <Badge variant="neutral">{mutedStatus}</Badge>
             ) : null}
           </div>
           {loading ? (
@@ -107,14 +102,14 @@ function SummaryCard({
               <p className="num text-2xl font-semibold text-muted-foreground/60" aria-label="Unavailable">
                 —
               </p>
-              <p className="line-clamp-2 text-xs text-destructive">{errorText}</p>
+              <p className="line-clamp-2 text-xs text-muted-foreground">{errorText}</p>
             </>
-          ) : offline ? (
+          ) : mutedStatus ? (
             <>
-              <p className="num text-2xl font-semibold text-muted-foreground/60" aria-label="Connector offline">
+              <p className="num text-2xl font-semibold text-muted-foreground/60" aria-label={mutedStatus}>
                 —
               </p>
-              <p className="text-xs text-muted-foreground">Connector offline</p>
+              {subtitle ? <p className="text-xs text-muted-foreground">{subtitle}</p> : null}
             </>
           ) : (
             <>
@@ -135,45 +130,32 @@ function SummaryCard({
   );
 }
 
-function useReportQuery<T>(companyId: string | null, endpoint: string, schema: z.ZodType<T>, enabled: boolean) {
-  return useQuery({
-    queryKey: ["dashboard", companyId, endpoint],
-    enabled: Boolean(companyId && enabled),
-    staleTime: DASHBOARD_STALE_MS,
-    refetchInterval: enabled ? DASHBOARD_POLL_MS : false,
-    retry: (failureCount, error) => shouldRetryQuery(failureCount, error),
-    queryFn: ({ signal }) => apiRequest(`/companies/${companyId}/reports/${endpoint}`, schema, { signal }),
-  });
-}
-
-function registerSubtitle(data: z.infer<typeof registerSummarySchema>): string {
-  const liveCount = Math.max(0, data.total - data.cancelled_count);
+function registerSubtitle(
+  data: DashboardSummary,
+  entry: z.infer<typeof registerSummarySchema>,
+): string {
   const period = `${formatDate(data.from_date)} – ${formatDate(data.to_date)}`;
-  const countLabel = `${liveCount} ${liveCount === 1 ? "voucher" : "vouchers"}`;
-  if (data.cancelled_count > 0) {
-    return `${period} · ${countLabel} (${data.cancelled_count} cancelled)`;
+  const countLabel = `${entry.live_count} ${entry.live_count === 1 ? "voucher" : "vouchers"}`;
+  if (entry.cancelled_count > 0) {
+    return `${period} · ${countLabel} (${entry.cancelled_count} cancelled)`;
   }
   return `${period} · ${countLabel}`;
 }
 
-function outstandingSubtitle(data: z.infer<typeof outstandingSummarySchema>): string {
-  const partyCount = data.parties.length;
-  const partyLabel = `${partyCount} ${partyCount === 1 ? "party" : "parties"}`;
-  if (isPositiveDecimal(data.total_advance)) {
-    return `${partyLabel} · Adv: ₹ ${formatAmount(data.total_advance)}`;
+function outstandingSubtitle(entry: z.infer<typeof outstandingSummarySchema>): string {
+  const partyLabel = `${entry.party_count} ${entry.party_count === 1 ? "party" : "parties"}`;
+  if (isPositiveDecimal(entry.total_advance)) {
+    return `${partyLabel} · Adv: ₹ ${formatAmount(entry.total_advance)}`;
   }
   return partyLabel;
 }
 
-function latestTimestamp(queries: Array<UseQueryResult<unknown>>): string | null {
-  const timestamps = queries.map((q) => q.dataUpdatedAt).filter((ts) => ts > 0);
-  if (timestamps.length === 0) return null;
-  return new Date(Math.max(...timestamps)).toISOString();
-}
-
 export function FigureCards() {
+  const queryClient = useQueryClient();
   const { data: companies, active, isPending: companiesPending, isError: companiesError } = useActiveCompany();
   const connectorsQuery = useConnectors();
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
 
   const companyId = active?.id ?? null;
   const connector = active
@@ -183,29 +165,35 @@ export function FigureCards() {
   const connectorReady = !connectorsQuery.isPending;
   const canFetch = Boolean(companyId && connectorOnline);
   const isOffline = Boolean(companyId && connectorReady && !connectorOnline);
+  const queryKey = ["dashboard-summary", companyId] as const;
 
-  const salesQuery = useReportQuery(companyId, "sales-register?limit=1", registerSummarySchema, canFetch);
-  const purchaseQuery = useReportQuery(companyId, "purchase-register?limit=1", registerSummarySchema, canFetch);
-  const receivablesQuery = useReportQuery(companyId, "receivables", outstandingSummarySchema, canFetch);
-  const payablesQuery = useReportQuery(companyId, "payables", outstandingSummarySchema, canFetch);
-  const cashBookQuery = useReportQuery(companyId, "cash-book", booksSummarySchema, canFetch);
-  const bankBookQuery = useReportQuery(companyId, "bank-book", booksSummarySchema, canFetch);
+  const summaryQuery = useQuery({
+    queryKey,
+    enabled: canFetch,
+    staleTime: DASHBOARD_STALE_MS,
+    refetchOnWindowFocus: false,
+    retry: false,
+    queryFn: ({ signal }) =>
+      apiRequest(`/companies/${companyId}/reports/dashboard-summary`, dashboardSummarySchema, { signal }),
+  });
 
-  const allQueries: Array<UseQueryResult<unknown>> = [
-    salesQuery,
-    purchaseQuery,
-    receivablesQuery,
-    payablesQuery,
-    cashBookQuery,
-    bankBookQuery,
-  ];
-  const anyFetching = allQueries.some((q) => q.isFetching) || connectorsQuery.isFetching;
-  const updatedAt = latestTimestamp(allQueries);
-
-  const handleRefresh = () => {
-    void connectorsQuery.refetch();
-    if (canFetch) {
-      for (const query of allQueries) void query.refetch();
+  const handleRefresh = async () => {
+    setRefreshError(null);
+    if (!companyId) return;
+    setRefreshing(true);
+    try {
+      const connectorResult = await connectorsQuery.refetch();
+      const latestConnector = connectorResult.data?.find((c) => c.id === active?.connector_id);
+      if (!latestConnector?.online || latestConnector.revoked) return;
+      const fresh = await apiRequest(
+        `/companies/${companyId}/reports/dashboard-summary?refresh=true`,
+        dashboardSummarySchema,
+      );
+      queryClient.setQueryData(queryKey, fresh);
+    } catch (err) {
+      setRefreshError(describeError(err));
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -250,8 +238,10 @@ export function FigureCards() {
   }
 
   const waitingForConnector = !connectorReady;
-  const cashSummary = cashBookQuery.data ? summarizeBooks(cashBookQuery.data.books) : null;
-  const bankSummary = bankBookQuery.data ? summarizeBooks(bankBookQuery.data.books) : null;
+  const isLoading = waitingForConnector || (canFetch && summaryQuery.isPending && !summaryQuery.data);
+  const isFetching = refreshing || summaryQuery.isFetching;
+  const data = summaryQuery.data;
+  const bannerError = refreshError ?? (summaryQuery.isError ? describeError(summaryQuery.error) : null);
 
   return (
     <section aria-labelledby="figures-heading" className="space-y-3">
@@ -262,98 +252,108 @@ export function FigureCards() {
           </h2>
           {isOffline ? (
             <Badge variant="neutral">Connector offline</Badge>
-          ) : updatedAt ? (
-            <span className="text-xs text-muted-foreground">Updated {formatRelative(updatedAt)}</span>
+          ) : data?.generated_at ? (
+            <span className="text-xs text-muted-foreground">
+              Updated {formatRelative(data.generated_at)}
+              {data.cached ? " (cached)" : ""}
+            </span>
           ) : null}
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={handleRefresh} disabled={anyFetching}>
-          <RefreshCw className={`h-3.5 w-3.5 ${anyFetching ? "animate-spin" : ""}`} />
+        <Button type="button" variant="outline" size="sm" onClick={() => void handleRefresh()} disabled={isFetching}>
+          <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
           Refresh
         </Button>
       </div>
+
+      {bannerError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-warning/30 bg-warning/10 px-4 py-2.5 text-sm"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+            <p className="text-foreground">{bannerError}</p>
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={() => void handleRefresh()} disabled={isFetching}>
+            Try again
+          </Button>
+        </div>
+      ) : null}
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <SummaryCard
           label="Total Sales"
           href="/reports/sales-register"
-          loading={waitingForConnector || (canFetch && salesQuery.isPending)}
-          offline={isOffline}
-          errorText={salesQuery.isError ? describeError(salesQuery.error) : undefined}
-          value={salesQuery.data ? formatAmount(salesQuery.data.total_amount) : undefined}
-          subtitle={salesQuery.data ? registerSubtitle(salesQuery.data) : undefined}
+          loading={isLoading}
+          mutedStatus={isOffline ? "Offline" : !data && bannerError ? "Paused" : undefined}
+          errorText={data && !data.sales ? data.vouchers_error ?? "Could not load sales summary" : undefined}
+          value={data?.sales ? formatAmount(data.sales.total_amount) : undefined}
+          subtitle={data?.sales ? registerSubtitle(data, data.sales) : isOffline ? "Connector offline" : undefined}
         />
         <SummaryCard
           label="Total Purchases"
           href="/reports/purchase-register"
-          loading={waitingForConnector || (canFetch && purchaseQuery.isPending)}
-          offline={isOffline}
-          errorText={purchaseQuery.isError ? describeError(purchaseQuery.error) : undefined}
-          value={purchaseQuery.data ? formatAmount(purchaseQuery.data.total_amount) : undefined}
-          subtitle={purchaseQuery.data ? registerSubtitle(purchaseQuery.data) : undefined}
+          loading={isLoading}
+          mutedStatus={isOffline ? "Offline" : !data && bannerError ? "Paused" : undefined}
+          errorText={data && !data.purchases ? data.vouchers_error ?? "Could not load purchase summary" : undefined}
+          value={data?.purchases ? formatAmount(data.purchases.total_amount) : undefined}
+          subtitle={data?.purchases ? registerSubtitle(data, data.purchases) : isOffline ? "Connector offline" : undefined}
         />
         <SummaryCard
           label="Receivables"
           href="/reports/receivables"
-          loading={waitingForConnector || (canFetch && receivablesQuery.isPending)}
-          offline={isOffline}
-          errorText={receivablesQuery.isError ? describeError(receivablesQuery.error) : undefined}
-          value={receivablesQuery.data ? formatAmount(receivablesQuery.data.total_due) : undefined}
-          subtitle={receivablesQuery.data ? outstandingSubtitle(receivablesQuery.data) : undefined}
+          loading={isLoading}
+          mutedStatus={isOffline ? "Offline" : !data && bannerError ? "Paused" : undefined}
+          value={data ? formatAmount(data.receivables.total_due) : undefined}
+          subtitle={data ? outstandingSubtitle(data.receivables) : isOffline ? "Connector offline" : undefined}
         />
         <SummaryCard
           label="Payables"
           href="/reports/payables"
-          loading={waitingForConnector || (canFetch && payablesQuery.isPending)}
-          offline={isOffline}
-          errorText={payablesQuery.isError ? describeError(payablesQuery.error) : undefined}
-          value={payablesQuery.data ? formatAmount(payablesQuery.data.total_due) : undefined}
-          subtitle={payablesQuery.data ? outstandingSubtitle(payablesQuery.data) : undefined}
+          loading={isLoading}
+          mutedStatus={isOffline ? "Offline" : !data && bannerError ? "Paused" : undefined}
+          value={data ? formatAmount(data.payables.total_due) : undefined}
+          subtitle={data ? outstandingSubtitle(data.payables) : isOffline ? "Connector offline" : undefined}
         />
         <SummaryCard
           label="Cash Balance"
           href="/reports/cash-book"
-          loading={waitingForConnector || (canFetch && cashBookQuery.isPending)}
-          offline={isOffline}
-          errorText={cashBookQuery.isError ? describeError(cashBookQuery.error) : undefined}
-          value={cashSummary ? formatAmount(cashSummary.total.amount) : undefined}
-          side={cashSummary?.total.side}
-          badgeLabel={cashSummary?.hasMismatch ? "Check Tally" : undefined}
-          badgeVariant={cashSummary?.hasMismatch ? "warning" : undefined}
+          loading={isLoading}
+          mutedStatus={isOffline ? "Offline" : !data && bannerError ? "Paused" : undefined}
+          value={data ? formatAmount(data.cash.balance.amount) : undefined}
+          side={data?.cash.balance.side}
           subtitle={
-            cashSummary
-              ? cashSummary.ledgerCount === 0
+            data
+              ? data.cash.ledger_count === 0
                 ? "No cash ledgers found"
-                : `${cashSummary.ledgerCount} cash ${cashSummary.ledgerCount === 1 ? "ledger" : "ledgers"}${
-                    cashSummary.hasMismatch ? " · Tally closing differs" : ""
-                  }`
-              : undefined
+                : `${data.cash.ledger_count} cash ${data.cash.ledger_count === 1 ? "ledger" : "ledgers"}`
+              : isOffline
+                ? "Connector offline"
+                : undefined
           }
         />
         <SummaryCard
           label="Bank Balance"
           href="/reports/bank-book"
-          loading={waitingForConnector || (canFetch && bankBookQuery.isPending)}
-          offline={isOffline}
-          errorText={bankBookQuery.isError ? describeError(bankBookQuery.error) : undefined}
-          value={bankSummary ? formatAmount(bankSummary.total.amount) : undefined}
-          side={bankSummary?.total.side}
-          badgeLabel={bankSummary?.hasMismatch ? "Check Tally" : undefined}
-          badgeVariant={bankSummary?.hasMismatch ? "warning" : undefined}
+          loading={isLoading}
+          mutedStatus={isOffline ? "Offline" : !data && bannerError ? "Paused" : undefined}
+          value={data ? formatAmount(data.bank.balance.amount) : undefined}
+          side={data?.bank.balance.side}
           subtitle={
-            bankSummary
-              ? bankSummary.ledgerCount === 0
+            data
+              ? data.bank.ledger_count === 0
                 ? "No bank ledgers found"
-                : `${bankSummary.ledgerCount} bank ${bankSummary.ledgerCount === 1 ? "account" : "accounts"}${
-                    bankSummary.hasMismatch ? " · Tally closing differs" : ""
-                  }`
-              : undefined
+                : `${data.bank.ledger_count} bank ${data.bank.ledger_count === 1 ? "account" : "accounts"}`
+              : isOffline
+                ? "Connector offline"
+                : undefined
           }
         />
       </div>
       <p className="text-xs text-muted-foreground">
         {isOffline
-          ? "Start your Tally connector to refresh live figures automatically."
-          : "Live totals directly from Tally (refreshes every 60 seconds). Sales & purchases default to the last 31 days; click any card for full reports."}
+          ? "Start your Tally connector and click Refresh to load live figures."
+          : "Fetched in a single sequential pass (cached 60s) so Tally stays responsive. Sales & purchases cover the last 31 days; click any card for full reports."}
       </p>
     </section>
   );
