@@ -262,24 +262,33 @@ async def call_chat_completion(
 
     choices = data.get("choices") or []
     if not choices:
+        logger.warning("ai completion rejected model=%s status=200 reason=no_choices", model)
         raise AIProviderError("bad_output", "Provider returned no completion choices.")
-    msg = choices[0].get("message") or {}
+    choice0 = choices[0] if isinstance(choices[0], dict) else {}
+    finish_reason = str(choice0.get("finish_reason") or "")
+    msg = choice0.get("message") or {}
     content = msg.get("content")
     if isinstance(content, list):
         text = "\n".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
     else:
         text = str(content or "")
-    if not text.strip():
-        if msg.get("reasoning") or msg.get("reasoning_details"):
-            raise AIProviderError(
-                "bad_output",
-                "This reasoning model used all max_tokens thinking before returning an answer. Choose a non-reasoning model (recommended for speed & tokens) or retry.",
-            )
-        raise AIProviderError("bad_output", "Provider returned an empty response.")
-
     usage = data.get("usage") or {}
     prompt_tokens = int(usage.get("prompt_tokens") or 0)
     completion_tokens = int(usage.get("completion_tokens") or 0)
+    if not text.strip():
+        logger.warning(
+            "ai completion rejected model=%s status=200 reason=empty_content finish_reason=%s prompt_tokens=%d completion_tokens=%d",
+            model,
+            finish_reason,
+            prompt_tokens,
+            completion_tokens,
+        )
+        if msg.get("reasoning") or msg.get("reasoning_details") or finish_reason == "length":
+            raise AIProviderError(
+                "bad_output",
+                "This model used all max_tokens thinking before returning an answer. Try a non-reasoning model or retry.",
+            )
+        raise AIProviderError("bad_output", "Provider returned an empty response.")
     raw_cost = usage.get("cost")
     if isinstance(raw_cost, (int, float)) and raw_cost >= 0:
         provider_cost_usd = float(raw_cost)

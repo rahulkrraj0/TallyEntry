@@ -790,7 +790,7 @@ async def suggest_template(
                     {"role": "user", "content": user_prompt},
                 ],
                 is_vision=False,
-                max_tokens=1200,
+                max_tokens=2048,
                 estimated_reserve_credits=_ESTIMATE_TEMPLATE_CREDITS,
             )
         except AllKeysExhaustedError as exc:
@@ -965,7 +965,7 @@ async def transcribe_handwritten_document(
                     },
                 ],
                 is_vision=True,
-                max_tokens=1600,
+                max_tokens=4096,
                 estimated_reserve_credits=_ESTIMATE_OCR_CREDITS_PER_PAGE,
             )
         except AllKeysExhaustedError as exc:
@@ -1155,7 +1155,7 @@ async def extract_document_drafts(
                 {"role": "user", "content": user_prompt},
             ],
             is_vision=False,
-            max_tokens=1500,
+            max_tokens=4096,
             estimated_reserve_credits=_ESTIMATE_DRAFT_CREDITS,
         )
     except AllKeysExhaustedError as exc:
