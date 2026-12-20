@@ -225,6 +225,11 @@ async def call_chat_completion(
     # Gemini OpenAI-compat models default to heavy hidden thinking; cap it to "low" for fast, token-efficient OCR/JSON.
     if "generativelanguage.googleapis.com" in safe_base_url:
         payload["reasoning_effort"] = "low"
+    # OpenRouter reasoning models (e.g. nemotron-*-reasoning) burn all max_tokens thinking unless capped.
+    elif provider == "openrouter" and any(
+        tok in (model or "").lower() for tok in ("reasoning", "thinking", "nemotron", "r1")
+    ):
+        payload["reasoning"] = {"effort": "low", "exclude": True}
 
     started = time.monotonic()
     timeout = timeout_seconds or settings.ai_timeout_seconds
@@ -234,7 +239,10 @@ async def call_chat_completion(
             resp = await client.post(endpoint, headers=headers, json=payload)
             # Some models reject response_format, provider.data_collection, or reasoning_effort; retry once stripped on 400.
             if resp.status_code == 400 and (
-                "response_format" in payload or "provider" in payload or "reasoning_effort" in payload
+                "response_format" in payload
+                or "provider" in payload
+                or "reasoning_effort" in payload
+                or "reasoning" in payload
             ):
                 lower = resp.text.lower()
                 if any(
@@ -244,6 +252,7 @@ async def call_chat_completion(
                     payload.pop("response_format", None)
                     payload.pop("provider", None)
                     payload.pop("reasoning_effort", None)
+                    payload.pop("reasoning", None)
                     resp = await client.post(endpoint, headers=headers, json=payload)
     except httpx.TimeoutException as exc:
         raise AIProviderError("transient", "Provider request timed out.", retry_after_seconds=60) from exc
