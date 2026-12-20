@@ -67,7 +67,9 @@ class AIProviderError(Exception):
 
 
 def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    lower = (model or "").lower()
+    lower = (model or "").strip().lower()
+    if lower.endswith(":free"):
+        return 0.0
     in_rate, out_rate = _FALLBACK_COST_PER_1M_USD[-1][1:]
     for token, r_in, r_out in _FALLBACK_COST_PER_1M_USD[:-1]:
         if token in lower:

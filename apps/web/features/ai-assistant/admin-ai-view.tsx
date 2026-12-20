@@ -63,6 +63,7 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
   const [defaultText, setDefaultText] = useState("");
   const [defaultVision, setDefaultVision] = useState("");
   const [defaultFallback, setDefaultFallback] = useState("");
+  const [dataCollectionPolicy, setDataCollectionPolicy] = useState<"deny" | "allow">("deny");
   const [upiId, setUpiId] = useState("");
   const [byokSubOnly, setByokSubOnly] = useState(false);
 
@@ -80,6 +81,7 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
     setDefaultText(settings.data.default_text_model);
     setDefaultVision(settings.data.default_vision_model);
     setDefaultFallback(settings.data.default_fallback_model);
+    setDataCollectionPolicy(settings.data.data_collection_policy === "allow" ? "allow" : "deny");
     setUpiId(settings.data.upi_id);
     setByokSubOnly(settings.data.byok_requires_active_subscription);
   }, [settings.data]);
@@ -255,6 +257,7 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
                 default_text_model: defaultText.trim(),
                 default_vision_model: defaultVision.trim(),
                 default_fallback_model: defaultFallback.trim(),
+                data_collection_policy: dataCollectionPolicy,
                 upi_id: upiId.trim(),
                 byok_requires_active_subscription: byokSubOnly,
               });
@@ -292,6 +295,17 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
               Fallback model (bad JSON retry)
               <Input value={defaultFallback} onChange={(e) => setDefaultFallback(e.target.value)} />
             </label>
+            <label className="grid gap-1 text-xs">
+              Data collection policy (OpenRouter)
+              <select
+                className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+                value={dataCollectionPolicy}
+                onChange={(e) => setDataCollectionPolicy(e.target.value === "allow" ? "allow" : "deny")}
+              >
+                <option value="deny">deny — Strict privacy / ZDR (paid models)</option>
+                <option value="allow">allow — Required for most :free models</option>
+              </select>
+            </label>
             <label className="flex items-center gap-2 pt-5 text-xs">
               <input type="checkbox" checked={byokSubOnly} onChange={(e) => setByokSubOnly(e.target.checked)} />
               Require active subscription for BYOK
@@ -301,6 +315,7 @@ export function AdminAiView({ isAdmin }: { isAdmin: boolean }) {
                 {updateSettings.isPending ? "Saving…" : "Save AI settings"}
               </Button>
               {updateSettings.isSuccess ? <span className="ml-3 text-xs text-green-700">Saved.</span> : null}
+              {updateSettings.isError ? <FormError error={updateSettings.error} /> : null}
             </div>
           </form>
         </CardContent>
