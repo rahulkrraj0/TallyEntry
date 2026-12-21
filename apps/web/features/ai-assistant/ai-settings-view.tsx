@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowDown, ArrowUp, CheckCircle2, KeyRound, Plus, RefreshCw, Trash2, Wallet } from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
 import { useState } from "react";
 
 import { PageHeader } from "@/components/layout/page-header";
@@ -347,7 +348,7 @@ export function AiSettingsView() {
       <Card>
         <CardHeader>
           <CardTitle>Recharge AI Credits (UPI)</CardTitle>
-          <CardDescription>Select a pack, pay via UPI, and submit your UTR reference. Admin approves and credits your wallet.</CardDescription>
+          <CardDescription>Select a pack, scan the QR or pay via UPI, and submit your UTR reference. Admin approves and credits your wallet.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-3">
@@ -373,15 +374,28 @@ export function AiSettingsView() {
 
           {activePack ? (
             <form onSubmit={handleSubmitRecharge} className="space-y-3 rounded-md border bg-muted/20 p-4">
-              {upiId ? (
-                <p className="text-sm">
-                  Pay <strong>{formatInr(activePack.amount_paise)}</strong> to UPI ID <span className="font-mono font-semibold">{upiId}</span>{" "}
-                  {upiUri ? (
+              {upiId && upiUri ? (
+                <div className="space-y-3">
+                  <div className="flex justify-center rounded-lg border bg-white p-5">
+                    <QRCodeSVG
+                      value={upiUri}
+                      size={256}
+                      level="M"
+                      title={`UPI payment QR for ${formatInr(activePack.amount_paise)}`}
+                      className="h-60 w-60 max-w-full sm:h-64 sm:w-64"
+                    />
+                  </div>
+                  <p className="text-center text-sm">
+                    Pay <strong>{formatInr(activePack.amount_paise)}</strong> to UPI ID{" "}
+                    <code className="rounded bg-muted px-2 py-1 font-mono font-semibold">{upiId}</code>
+                  </p>
+                  <p className="text-center text-xs text-muted-foreground">
+                    Amount is prefilled in the QR.{" "}
                     <a href={upiUri} className="text-primary underline">
                       Open UPI app
                     </a>
-                  ) : null}
-                </p>
+                  </p>
+                </div>
               ) : (
                 <p className="text-sm text-muted-foreground">Contact admin for UPI details, then enter your UTR payment reference below.</p>
               )}
