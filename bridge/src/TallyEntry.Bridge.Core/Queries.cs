@@ -149,6 +149,7 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
                     var loaded = info.Companies.FirstOrDefault(c => c.Guid == companyGuid);
                     if (loaded != null) return (adapter, ep, loaded.Name);
                 }
+                catch (OperationCanceledException) { factory.RecordReadTimeout(ep); throw; }
                 catch (BridgeException ex) { lastError ??= ex; }
             }
             if (lastError != null) throw lastError;
@@ -158,7 +159,10 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
             ?? throw new CompanyException("COMPANY_NOT_ASSIGNED", "Company is not assigned to this connector.");
         policy.EnsureHost(assign.Endpoint);
         factory.EnsureReadAvailable(assign.Endpoint);
-        var (adapter2, info2) = await factory.ResolveAsync(assign.Endpoint, ct);
+        (ITallyProtocolAdapter Adapter, ConnectionInfo Info) resolved;
+        try { resolved = await factory.ResolveAsync(assign.Endpoint, ct); }
+        catch (OperationCanceledException) { factory.RecordReadTimeout(assign.Endpoint); throw; }
+        var (adapter2, info2) = resolved;
         var loaded2 = info2.Companies.FirstOrDefault(c => c.Guid == assign.CompanyGuid)
             ?? throw new CompanyException("COMPANY_NOT_LOADED", $"Company '{assign.CompanyName}' is not open in Tally.");
         if (!string.Equals(loaded2.Name.Trim(), assign.CompanyName.Trim(), StringComparison.OrdinalIgnoreCase))

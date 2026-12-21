@@ -180,6 +180,7 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
   const query = useQuery({
     queryKey: ["companies", active?.id, config?.endpoint, queryString],
     enabled: Boolean(active && config && (config.search?.key !== "ledger" || (applied.search && hasAppliedFilters))),
+    refetchOnWindowFocus: false,
     retry: (failureCount, error) => shouldRetryQuery(failureCount, error),
     queryFn: ({ signal }) =>
       apiRequest(`/companies/${active?.id}/${config?.endpoint}${queryString ? `?${queryString}` : ""}`, z.record(z.string(), z.unknown()), { signal }),

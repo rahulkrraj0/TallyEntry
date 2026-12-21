@@ -554,9 +554,12 @@ public static class TallyXmlBuilder
         var coll = new XElement("COLLECTION", new XAttribute("NAME", "TEVoucherDetails"), new XAttribute("ISMODIFY", "No"),
             new XElement("TYPE", "Voucher"), new XElement("FETCH", fetch));
         var msg = new XElement("TDLMESSAGE", coll);
+        var filters = new List<string>();
         if (q.LedgerStatement)
         {
-            coll.Add(new XElement("FILTER", "TELedgerStatementMatch,TELedgerStatementNotCancelled,TELedgerStatementNotOptional"));
+            filters.Add("TELedgerStatementMatch");
+            filters.Add("TELedgerStatementNotCancelled");
+            filters.Add("TELedgerStatementNotOptional");
             msg.Add(
                 new XElement("SYSTEM", new XAttribute("TYPE", "Formulae"), new XAttribute("NAME", "TELedgerStatementMatch"),
                     "NOT $$IsEmpty:$AllLedgerEntries[1,@@TELedgerStatementLedgerEqual].LedgerName"),
@@ -565,11 +568,19 @@ public static class TallyXmlBuilder
                 new XElement("SYSTEM", new XAttribute("TYPE", "Formulae"), new XAttribute("NAME", "TELedgerStatementNotCancelled"), "NOT $IsCancelled"),
                 new XElement("SYSTEM", new XAttribute("TYPE", "Formulae"), new XAttribute("NAME", "TELedgerStatementNotOptional"), "NOT $IsOptional"));
         }
+        if (q.Types is { Count: > 0 } && q.Types.All(t => !string.IsNullOrWhiteSpace(t) && !t.Contains('"') && !t.Contains('\\')))
+        {
+            var expr = string.Join(" OR ", q.Types.Select(t => "$VoucherTypeName = \"" + t.Trim() + "\""));
+            filters.Add("TEVTypeMatch");
+            msg.Add(new XElement("SYSTEM", new XAttribute("TYPE", "Formulae"), new XAttribute("NAME", "TEVTypeMatch"), expr));
+        }
         if (q.Guid != null && SafeGuid.IsMatch(q.Guid))
         {
-            coll.Add(new XElement("FILTER", "TEGuidMatch"));
+            filters.Add("TEGuidMatch");
             msg.Add(new XElement("SYSTEM", new XAttribute("TYPE", "Formulae"), new XAttribute("NAME", "TEGuidMatch"), "$GUID = \"" + q.Guid + "\""));
         }
+        if (filters.Count > 0)
+            coll.Add(new XElement("FILTER", string.Join(",", filters)));
         return Build("Export", "Collection", "TEVoucherDetails", company, vars, null, new XElement("TDL", msg));
     }
 

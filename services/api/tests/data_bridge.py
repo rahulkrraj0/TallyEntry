@@ -76,7 +76,13 @@ class DataBridge:
     def _answer(self, cmd: dict) -> dict:
         base = {"type": "query.result", "correlation_id": cmd["correlation_id"], "query": cmd["query"], "ok": True}
         if cmd["query"] == "masters":
-            return {**base, "kind": cmd["kind"], "rows": self.masters.get(cmd["kind"], [])}
+            rows = self.masters.get(cmd["kind"], [])
+            # Simulate Tally evaluating closingbalance as of `to` when requested without `from`.
+            if cmd["kind"] == "ledger" and cmd.get("to") and not cmd.get("from") and self.vouchers:
+                earliest = min(v["date"] for v in self.vouchers)
+                if cmd["to"] < earliest:
+                    rows = [{**r, "closingbalance": r.get("openingbalance", "0")} for r in rows]
+            return {**base, "kind": cmd["kind"], "rows": rows}
         if cmd["query"] == "vouchers":
             return {**base, **self._vouchers(cmd)}
         return {**base, "ledgers": [], "groups": []}

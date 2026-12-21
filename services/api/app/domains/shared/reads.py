@@ -1,5 +1,6 @@
 """Shared plumbing for read-only endpoints: translate connector errors to HTTP, and fetch masters / vouchers through the Bridge."""
 
+import logging
 import uuid
 from datetime import date
 from typing import Any
@@ -12,6 +13,8 @@ from app.websocket.dispatcher import ConnectorCommandFailed
 from app.websocket.manager import CommandUncertain, ConnectorOffline
 from app.websocket.protocol import ACTION_MASTER_LIST, ACTION_VOUCHER_LIST
 
+logger = logging.getLogger("tallyentry.reads")
+
 # One frame must fit the connection's message limit; vouchers with their lines are the heavy part.
 LINES_PAGE_SIZE = 200
 SUMMARY_PAGE_SIZE = 500
@@ -23,11 +26,14 @@ async def connector_read(call):
     try:
         return await call
     except ConnectorOffline:
+        logger.warning("connector_read failed: connector offline")
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Connector is offline")
     except CommandUncertain as exc:
+        logger.warning("connector_read timeout: %s", exc.reason)
         # Reads are safe to retry, so this is a plain gateway timeout.
         raise HTTPException(status.HTTP_504_GATEWAY_TIMEOUT, f"Connector did not respond: {exc.reason}")
     except ConnectorCommandFailed as exc:
+        logger.warning("connector_read failed: code=%s message=%s", exc.code, exc.message)
         if exc.code == "NOT_FOUND":
             raise HTTPException(status.HTTP_404_NOT_FOUND, exc.message)
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, exc.message)

@@ -51,13 +51,33 @@ class Position:
     has_closing: bool
 
 
+async def _ledger_snapshots(
+    ctx: CompanyContext, start: date | None, end: date | None
+) -> tuple[list[dict[str, str]], dict[str, Decimal] | None]:
+    """Fetch ledger closing balances without sending SVFROMDATE, which hangs TallyPrime 7.2.
+
+    When `start` is given, period opening balances are read as closing balances on `start - 1 day`.
+    """
+    closing_rows = await fetch_masters(ctx, "ledger", end=end)
+    if start is None:
+        return closing_rows, None
+    opening_rows = await fetch_masters(ctx, "ledger", end=start - timedelta(days=1))
+    opening_by_name = {
+        row["name"].casefold(): parse_amount(row.get("closingbalance"))
+        for row in opening_rows
+        if row.get("name")
+    }
+    return closing_rows, opening_by_name
+
+
 async def positions(ctx: CompanyContext, start: date | None, end: date | None) -> tuple[list[Position], GroupTree]:
-    ledgers = await fetch_masters(ctx, "ledger", start=start, end=end)
+    ledgers, opening_by_name = await _ledger_snapshots(ctx, start, end)
     tree = GroupTree(await fetch_masters(ctx, "group"))
     out = [
         Position(
             name=r["name"], group=r.get("parent", ""), primary=tree.primary(r.get("parent", "")), nature=tree.nature(r.get("parent", "")),
-            direct=tree.is_direct(r.get("parent", "")), opening=parse_amount(r.get("openingbalance")),
+            direct=tree.is_direct(r.get("parent", "")),
+            opening=opening_by_name.get(r["name"].casefold(), ZERO) if opening_by_name is not None else parse_amount(r.get("openingbalance")),
             closing=parse_amount(r.get("closingbalance")), has_closing=bool((r.get("closingbalance") or "").strip()),
         )
         for r in ledgers
@@ -241,7 +261,7 @@ async def ledger_report(ctx, *, ledger: str, start, end, limit: int = 100, offse
 async def ledger_statement(ctx, *, ledger: str, start, end) -> s.StatementOut:
     """Build the complete opening-to-closing statement used by ledger CSV exports."""
     start, end = resolve_period(start, end)
-    rows = await fetch_masters(ctx, "ledger", start=start, end=end)
+    rows, opening_by_name = await _ledger_snapshots(ctx, start, end)
     match = next((row for row in rows if row.get("name", "").casefold() == ledger.strip().casefold()), None)
     if match is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Ledger '{ledger}' was not found in Tally.")
@@ -255,11 +275,12 @@ async def ledger_statement(ctx, *, ledger: str, start, end) -> s.StatementOut:
         ledger_statement=True,
     )
     period = s.Period(from_date=start, to_date=end)
+    opening = opening_by_name.get(match["name"].casefold(), ZERO) if opening_by_name is not None else parse_amount(match.get("openingbalance"))
     closing = parse_amount(match.get("closingbalance")) if (match.get("closingbalance") or "").strip() else None
     return build_statement(
         match["name"],
         match.get("parent", ""),
-        parse_amount(match.get("openingbalance")),
+        opening,
         closing,
         vouchers,
         period,
@@ -269,7 +290,7 @@ async def ledger_statement(ctx, *, ledger: str, start, end) -> s.StatementOut:
 async def books(ctx, *, groups: list[str], start, end) -> s.BooksOut:
     """Build cash/bank books from ledger-filtered reads to keep Tally exports small."""
     start, end = resolve_period(start, end)
-    rows = await fetch_masters(ctx, "ledger", start=start, end=end)
+    rows, opening_by_name = await _ledger_snapshots(ctx, start, end)
     tree = GroupTree(await fetch_masters(ctx, "group"))
     chosen = [r for r in rows if any(tree.is_under(r.get("parent", ""), g) for g in groups)]
     period = s.Period(from_date=start, to_date=end)
@@ -285,8 +306,9 @@ async def books(ctx, *, groups: list[str], start, end) -> s.BooksOut:
             include_entries=True,
             ledger_statement=True,
         )
+        opening = opening_by_name.get(r["name"].casefold(), ZERO) if opening_by_name is not None else parse_amount(r.get("openingbalance"))
         closing = parse_amount(r.get("closingbalance")) if (r.get("closingbalance") or "").strip() else None
-        out.append(build_statement(r["name"], r.get("parent", ""), parse_amount(r.get("openingbalance")), closing, vouchers, period))
+        out.append(build_statement(r["name"], r.get("parent", ""), opening, closing, vouchers, period))
     return s.BooksOut(period=period, books=out)
 
 
