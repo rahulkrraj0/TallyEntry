@@ -138,6 +138,12 @@ def test_balance_sheet_flags_groups_it_cannot_classify(server, api, ws_url, org_
     assert bs["balanced"] is False and bs["unclassified"][0]["group"] == "Ghost Group"
 
 
+def test_balance_sheet_ignores_tally_builtin_profit_and_loss_ledger(server, api, ws_url, org_id):
+    extra = [*LEDGERS, ledger("Profit & Loss A/c", "Primary", "0", "550.00")]
+    bs = ctx_for(server, api, ws_url, org_id, masters={"ledger": extra}).call("GET", "/reports/balance-sheet")[0].json()
+    assert bs["unclassified"] == [] and bs["balanced"] is True and dec(bs["difference"]) == 0
+
+
 def test_ledger_report_running_balance_and_reconciliation(server, api, ws_url, org_id):
     r, bridge = ctx_for(server, api, ws_url, org_id).call("GET", "/reports/ledger", params={"ledger": "abc traders", "from": D(10), "to": D(4)})
     assert r.status_code == 200, r.text

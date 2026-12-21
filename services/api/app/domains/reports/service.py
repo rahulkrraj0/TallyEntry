@@ -160,6 +160,11 @@ async def profit_loss(ctx, *, start, end, hide_zero: bool) -> s.ProfitLossOut:
     )
 
 
+def _is_tally_pnl_ledger(p: Position) -> bool:
+    """Tally's built-in Profit & Loss A/c ledger sits under Primary and duplicates computed net_profit."""
+    return p.name.strip().lower() == "profit & loss a/c" and p.group.strip().lower() in ("", "primary", "&primary")
+
+
 async def balance_sheet(ctx, *, end: date | None, hide_zero: bool) -> s.BalanceSheetOut:
     pos, _ = await positions(ctx, None, end)
     opening_stock, closing_stock = await _stock_totals(ctx, end)
@@ -167,7 +172,10 @@ async def balance_sheet(ctx, *, end: date | None, hide_zero: bool) -> s.BalanceS
     net_profit = _sum(a for *_, a in di) + _sum(a for *_, a in ii) - _sum(a for *_, a in de) - _sum(a for *_, a in ie) + closing_stock - opening_stock
     liabilities = _group_lines([(p.primary, p.name, p.closing) for p in pos if p.nature == "liability"], hide_zero)
     assets = _group_lines([(p.primary, p.name, -p.closing) for p in pos if p.nature == "asset"], hide_zero)
-    unclassified = _group_lines([(p.primary or "(No group)", p.name, -p.closing) for p in pos if p.nature == "unknown"], hide_zero)
+    unclassified = _group_lines(
+        [(p.primary or "(No group)", p.name, -p.closing) for p in pos if p.nature == "unknown" and not _is_tally_pnl_ledger(p)],
+        hide_zero,
+    )
     if closing_stock:
         assets.append(s.GroupLine(group="Closing Stock", amount=closing_stock, ledgers=[]))
     if net_profit:
