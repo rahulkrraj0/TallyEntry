@@ -142,6 +142,8 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Trial Balance", href: "/reports/trial-balance", icon: "Scale", availability: "supported", phase: 4 },
       { label: "Profit & Loss", href: "/reports/profit-loss", icon: "LineChart", availability: "supported", phase: 4 },
       { label: "Balance Sheet", href: "/reports/balance-sheet", icon: "PieChart", availability: "supported", phase: 4 },
+      { label: "Cash Book", href: "/reports/cash-book", icon: "Wallet", availability: "supported", phase: 4 },
+      { label: "Bank Book", href: "/reports/bank-book", icon: "Landmark", availability: "supported", phase: 4 },
       { label: "Receivables", href: "/reports/receivables", icon: "HandCoins", availability: "supported", phase: 4 },
       { label: "Payables", href: "/reports/payables", icon: "Receipt", availability: "supported", phase: 4 },
       { label: "Sales Register", href: "/reports/sales-register", icon: "TrendingUp", availability: "supported", phase: 4 },

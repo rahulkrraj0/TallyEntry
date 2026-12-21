@@ -58,6 +58,8 @@ describe("nav config", () => {
       "/vouchers",
       "/reports/daybook",
       "/reports/trial-balance",
+      "/reports/cash-book",
+      "/reports/bank-book",
       "/inventory/stock-summary",
       "/masters/stock-items",
       "/documents",
