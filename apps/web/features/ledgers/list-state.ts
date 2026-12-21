@@ -1,7 +1,7 @@
 import type { Ledger } from "./normalize";
 
 export type SortKey = "name-asc" | "name-desc" | "balance-asc" | "balance-desc";
-export const PAGE_SIZE = 25;
+export const PAGE_SIZE = 50;
 
 export interface ListQuery {
   search: string;

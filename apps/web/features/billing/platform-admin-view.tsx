@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { DEFAULT_PAGE_SIZE, Pagination, paginateRows } from "@/components/ui/pagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSession } from "@/features/auth/api";
 import { AdminAiView } from "@/features/ai-assistant/admin-ai-view";
@@ -70,6 +71,8 @@ export function PlatformAdminView({ section = "overview" }: { section?: Platform
   const needsOverview = section === "organizations" || section === "payments" || section === "referrals";
   const overview = useAdminOverview(isAdmin && needsOverview);
   const [auditPage, setAuditPage] = useState(0);
+  const [payoutsPage, setPayoutsPage] = useState(1);
+  const [rewardsPage, setRewardsPage] = useState(1);
   const audit = useAdminAudit(isAdmin && section === "audit", auditPage);
   const templateReviews = useAdminImportTemplateReviews(isAdmin && section === "import-reviews");
   const [unsupportedStatus, setUnsupportedStatus] = useState<"open" | "resolved" | "all">("open");
@@ -559,28 +562,16 @@ export function PlatformAdminView({ section = "overview" }: { section?: Platform
               </ul>
             ) : <p className="text-sm text-muted-foreground">No admin actions recorded.</p>}
             {audit.data ? (
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-3">
-                <p className="text-xs text-muted-foreground">
-                  {audit.data.total === 0
-                    ? "0 entries"
-                    : `Showing ${audit.data.offset + 1}–${audit.data.offset + audit.data.items.length} of ${audit.data.total}`}
-                </p>
-                <div className="flex items-center gap-2">
-                  <Button size="sm" variant="outline" disabled={auditPage === 0 || audit.isFetching} onClick={() => setAuditPage((page) => page - 1)}>
-                    Previous
-                  </Button>
-                  <span className="text-xs text-muted-foreground">
-                    Page {auditPage + 1} of {Math.max(1, Math.ceil(audit.data.total / 25))}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={audit.isFetching || audit.data.offset + audit.data.items.length >= audit.data.total}
-                    onClick={() => setAuditPage((page) => page + 1)}
-                  >
-                    Next
-                  </Button>
-                </div>
+              <div className="mt-4 border-t pt-3">
+                <Pagination
+                  page={auditPage + 1}
+                  pageSize={25}
+                  itemCount={audit.data.items.length}
+                  totalItems={audit.data.total}
+                  noun={audit.data.total === 1 ? "entry" : "entries"}
+                  loading={audit.isFetching}
+                  onPageChange={(nextPage) => setAuditPage(nextPage - 1)}
+                />
               </div>
             ) : null}
           </CardContent>
@@ -593,23 +584,35 @@ export function PlatformAdminView({ section = "overview" }: { section?: Platform
           <CardHeader><CardTitle>Referral rewards</CardTitle><CardDescription>₹100 is accrued for each manually approved renewal after a referred organization&apos;s first activation.</CardDescription></CardHeader>
           <CardContent>
             {markRewardPaid.isError ? <div className="mb-3"><FormError error={markRewardPaid.error} /></div> : null}
-            {rewards.length ? (
-              <ul className="divide-y">
-                {rewards.map((reward) => (
-                  <li key={reward.id} className="flex flex-wrap justify-between gap-2 py-3 text-sm">
-                    <span>{reward.referrer_organization_name} · ₹{(reward.amount_paise / 100).toFixed(2)} · renewal payment {reward.payment_id}</span>
-                    <div className="flex items-center gap-2">
-                      <Badge variant={reward.status === "paid" ? "success" : "warning"}>{reward.status}</Badge>
-                      {reward.status === "accrued" ? (
-                        <Button size="sm" variant="outline" disabled={markRewardPaid.isPending} onClick={() => markRewardPaid.mutate(reward.id, { onSuccess: () => setAuditPage(0) })}>
-                          Mark payout complete
-                        </Button>
-                      ) : null}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            ) : <p className="text-sm text-muted-foreground">No renewal rewards accrued yet.</p>}
+            {rewards.length ? (() => {
+              const paged = paginateRows(rewards, rewardsPage, DEFAULT_PAGE_SIZE);
+              return (
+                <div className="space-y-3">
+                  <ul className="divide-y">
+                    {paged.rows.map((reward) => (
+                      <li key={reward.id} className="flex flex-wrap justify-between gap-2 py-3 text-sm">
+                        <span>{reward.referrer_organization_name} · ₹{(reward.amount_paise / 100).toFixed(2)} · renewal payment {reward.payment_id}</span>
+                        <div className="flex items-center gap-2">
+                          <Badge variant={reward.status === "paid" ? "success" : "warning"}>{reward.status}</Badge>
+                          {reward.status === "accrued" ? (
+                            <Button size="sm" variant="outline" disabled={markRewardPaid.isPending} onClick={() => markRewardPaid.mutate(reward.id, { onSuccess: () => setAuditPage(0) })}>
+                              Mark payout complete
+                            </Button>
+                          ) : null}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  <Pagination
+                    page={paged.page}
+                    pageSize={DEFAULT_PAGE_SIZE}
+                    itemCount={paged.rows.length}
+                    totalItems={paged.total}
+                    onPageChange={setRewardsPage}
+                  />
+                </div>
+              );
+            })() : <p className="text-sm text-muted-foreground">No renewal rewards accrued yet.</p>}
           </CardContent>
         </Card>
 
@@ -618,22 +621,34 @@ export function PlatformAdminView({ section = "overview" }: { section?: Platform
             <CardTitle>Referral payouts due ({payoutsDue.length} users)</CardTitle>
             <CardDescription>Users who have ₹100 or more currently accrued and their payout details.</CardDescription>
           </CardHeader>
-          <CardContent className="overflow-x-auto">
-            {payoutsDue.length ? (
-              <table className="w-full min-w-[760px] text-left text-sm">
-                <thead className="border-b text-xs text-muted-foreground"><tr><th className="py-2">User / organization</th><th>Contact number</th><th>UPI ID</th><th>Amount due</th></tr></thead>
-                <tbody className="divide-y">
-                  {payoutsDue.map((payout) => (
-                    <tr key={payout.organization_id}>
-                      <td className="py-2"><strong>{payout.owner_name}</strong><br /><span className="text-xs text-muted-foreground">{payout.owner_email} · {payout.organization_name}</span></td>
-                      <td>{payout.owner_contact_phone ? <a className="text-primary underline" href={`tel:${payout.owner_contact_phone}`}>{payout.owner_contact_phone}</a> : <span className="text-destructive">Missing</span>}</td>
-                      <td>{payout.payout_upi_id ? <code>{payout.payout_upi_id}</code> : <span className="text-destructive">Missing</span>}</td>
-                      <td className="font-semibold">₹{(payout.amount_paise / 100).toFixed(2)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : <p className="text-sm text-muted-foreground">No referral payouts are currently due.</p>}
+          <CardContent className="space-y-3 overflow-x-auto">
+            {payoutsDue.length ? (() => {
+              const paged = paginateRows(payoutsDue, payoutsPage, DEFAULT_PAGE_SIZE);
+              return (
+                <>
+                  <table className="w-full min-w-[760px] text-left text-sm">
+                    <thead className="border-b text-xs text-muted-foreground"><tr><th className="py-2">User / organization</th><th>Contact number</th><th>UPI ID</th><th>Amount due</th></tr></thead>
+                    <tbody className="divide-y">
+                      {paged.rows.map((payout) => (
+                        <tr key={payout.organization_id}>
+                          <td className="py-2"><strong>{payout.owner_name}</strong><br /><span className="text-xs text-muted-foreground">{payout.owner_email} · {payout.organization_name}</span></td>
+                          <td>{payout.owner_contact_phone ? <a className="text-primary underline" href={`tel:${payout.owner_contact_phone}`}>{payout.owner_contact_phone}</a> : <span className="text-destructive">Missing</span>}</td>
+                          <td>{payout.payout_upi_id ? <code>{payout.payout_upi_id}</code> : <span className="text-destructive">Missing</span>}</td>
+                          <td className="font-semibold">₹{(payout.amount_paise / 100).toFixed(2)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <Pagination
+                    page={paged.page}
+                    pageSize={DEFAULT_PAGE_SIZE}
+                    itemCount={paged.rows.length}
+                    totalItems={paged.total}
+                    onPageChange={setPayoutsPage}
+                  />
+                </>
+              );
+            })() : <p className="text-sm text-muted-foreground">No referral payouts are currently due.</p>}
           </CardContent>
         </Card>
           </>

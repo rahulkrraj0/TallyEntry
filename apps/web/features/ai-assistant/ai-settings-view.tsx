@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { DEFAULT_PAGE_SIZE, Pagination, paginateRows } from "@/components/ui/pagination";
 import { FormError } from "@/features/auth/form-error";
 import { describeError } from "@/lib/api/errors";
 
@@ -68,8 +69,10 @@ export function AiSettingsView() {
   const [selectedPackId, setSelectedPackId] = useState("");
   const [utr, setUtr] = useState("");
   const [rechargeSuccess, setRechargeSuccess] = useState<string | null>(null);
+  const [txPage, setTxPage] = useState(1);
 
   const keyList = keys.data ?? [];
+  const pagedTxs = paginateRows(txs.data ?? [], txPage, DEFAULT_PAGE_SIZE);
   const activePack = (packs.data ?? []).find((p) => p.id === selectedPackId) ?? packs.data?.[0];
   const upiId = wallet.data?.upi_id || "";
   const upiUri =
@@ -425,31 +428,40 @@ export function AiSettingsView() {
         </CardHeader>
         <CardContent>
           {txs.data?.length ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b text-muted-foreground">
-                  <tr>
-                    <th className="py-2 pr-3">Type</th>
-                    <th className="py-2 pr-3">Change</th>
-                    <th className="py-2 pr-3">Balance</th>
-                    <th className="py-2 pr-3">Note</th>
-                    <th className="py-2">Time</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {txs.data.map((tx) => (
-                    <tr key={tx.id} className="border-b last:border-0">
-                      <td className="py-2 pr-3 font-medium">{tx.tx_type}</td>
-                      <td className={`py-2 pr-3 font-mono ${tx.credits_delta >= 0 ? "text-green-700 dark:text-green-400" : "text-destructive"}`}>
-                        {tx.credits_delta >= 0 ? `+${tx.credits_delta}` : tx.credits_delta}
-                      </td>
-                      <td className="py-2 pr-3 font-mono">{tx.balance_after}</td>
-                      <td className="py-2 pr-3 text-muted-foreground">{tx.note}</td>
-                      <td className="py-2 text-muted-foreground">{new Date(tx.created_at).toLocaleString()}</td>
+            <div className="space-y-3">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b text-muted-foreground">
+                    <tr>
+                      <th className="py-2 pr-3">Type</th>
+                      <th className="py-2 pr-3">Change</th>
+                      <th className="py-2 pr-3">Balance</th>
+                      <th className="py-2 pr-3">Note</th>
+                      <th className="py-2">Time</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {pagedTxs.rows.map((tx) => (
+                      <tr key={tx.id} className="border-b last:border-0">
+                        <td className="py-2 pr-3 font-medium">{tx.tx_type}</td>
+                        <td className={`py-2 pr-3 font-mono ${tx.credits_delta >= 0 ? "text-green-700 dark:text-green-400" : "text-destructive"}`}>
+                          {tx.credits_delta >= 0 ? `+${tx.credits_delta}` : tx.credits_delta}
+                        </td>
+                        <td className="py-2 pr-3 font-mono">{tx.balance_after}</td>
+                        <td className="py-2 pr-3 text-muted-foreground">{tx.note}</td>
+                        <td className="py-2 text-muted-foreground">{new Date(tx.created_at).toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                page={pagedTxs.page}
+                pageSize={DEFAULT_PAGE_SIZE}
+                itemCount={pagedTxs.rows.length}
+                totalItems={pagedTxs.total}
+                onPageChange={setTxPage}
+              />
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">No credit transactions yet.</p>

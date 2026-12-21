@@ -10,6 +10,7 @@ import { ErrorState } from "@/components/feedback/error-state";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { DEFAULT_PAGE_SIZE, Pagination } from "@/components/ui/pagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import { FormError } from "@/features/auth/form-error";
 import { formatDateTime } from "@/lib/utils/format";
@@ -19,7 +20,7 @@ import { useCancelQueuedJob, useJobs, useResolveJob, useRetryJob } from "./api";
 import { JobStatusBadge } from "./job-status-badge";
 import { explainJobError } from "./job-explanation";
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = DEFAULT_PAGE_SIZE;
 
 export function JobsView() {
   const queryClient = useQueryClient();
@@ -144,13 +145,14 @@ export function JobsView() {
         </div>
       )}
       {!jobs.isPending && !jobs.isError ? (
-        <div className="flex items-center justify-between text-sm text-muted-foreground">
-          <span>Showing {jobsData.length ? filters.offset + 1 : 0}–{filters.offset + jobsData.length}</span>
-          <div className="flex gap-2">
-            <Button variant="outline" size="sm" disabled={filters.offset === 0 || jobs.isFetching} onClick={() => setFilters((f) => ({ ...f, offset: Math.max(0, f.offset - PAGE_SIZE) }))}>Previous</Button>
-            <Button variant="outline" size="sm" disabled={jobsData.length < PAGE_SIZE || jobs.isFetching} onClick={() => setFilters((f) => ({ ...f, offset: f.offset + PAGE_SIZE }))}>Next</Button>
-          </div>
-        </div>
+        <Pagination
+          page={Math.floor(filters.offset / PAGE_SIZE) + 1}
+          pageSize={PAGE_SIZE}
+          itemCount={jobsData.length}
+          hasMore={jobsData.length === PAGE_SIZE}
+          loading={jobs.isFetching}
+          onPageChange={(nextPage) => setFilters((f) => ({ ...f, offset: (nextPage - 1) * PAGE_SIZE }))}
+        />
       ) : null}
       <ConfirmDialog
         open={confirm !== null}

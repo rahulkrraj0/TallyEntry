@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/dialogs/confirm-dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { DEFAULT_PAGE_SIZE, Pagination, paginateRows } from "@/components/ui/pagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiRequest } from "@/lib/api/client";
 import { useActiveCompany } from "@/features/companies/company-selector";
@@ -159,15 +160,17 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
   const [hasAppliedFilters, setHasAppliedFilters] = useState(false);
   const [filterError, setFilterError] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
+  const [clientPage, setClientPage] = useState(1);
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
   const resizingColumn = useRef<{ key: string; startX: number; startWidth: number } | null>(null);
-  const limit = 50;
+  const limit = DEFAULT_PAGE_SIZE;
   useEffect(() => {
     setSearch(initialSearch);
     setApplied((current) => ({ ...current, search: initialSearch.trim() }));
     setHasAppliedFilters(Boolean(initialSearch.trim()));
     setOffset(0);
-  }, [initialSearch]);
+    setClientPage(1);
+  }, [initialSearch, path]);
   const params = new URLSearchParams();
   if (applied.from) params.set(config?.dates === "as_on" ? "as_on" : "from", applied.from);
   if (config?.dates === "period" && applied.to) params.set("to", applied.to);
@@ -289,6 +292,7 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
     }
     setFilterError(null);
     setOffset(0);
+    setClientPage(1);
     setApplied({ from, to, search: search.trim() });
     setHasAppliedFilters(true);
   };
@@ -297,6 +301,7 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
     setTo("");
     setSearch("");
     setOffset(0);
+    setClientPage(1);
     setApplied({ from: "", to: "", search: "" });
     setHasAppliedFilters(false);
     setFilterError(null);
@@ -315,7 +320,8 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
 
   const data = query.data;
   const rows = data ? collectRows(data, config.rowPaths) : [];
-  const visibleRows = rows;
+  const clientSlice = config.paginate ? null : paginateRows(rows, clientPage, limit);
+  const visibleRows = clientSlice ? clientSlice.rows : rows;
   const columns = Array.from(new Set(rows.flatMap((row) => Object.keys(row)))).filter((column) => {
     const leaf = column.split(".").pop()?.toLowerCase().replace(/[_\s-]/g, "") ?? "";
     if (leaf === "guid" || leaf.endsWith("guid")) return false;
@@ -326,7 +332,8 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
   const metrics = data
     ? Object.entries(data).filter(([key, value]) => !["limit", "offset"].includes(key) && (typeof value === "number" || typeof value === "boolean"))
     : [];
-  const total = typeof data?.total === "number" ? data.total : rows.length;
+  const total = config.paginate && typeof data?.total === "number" ? data.total : rows.length;
+  const currentPage = config.paginate ? Math.floor(offset / limit) + 1 : (clientSlice?.page ?? 1);
 
   return (
     <div className="space-y-4">
@@ -516,14 +523,18 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
         </CardContent>
       </Card>
 
-      {config.paginate ? (
-        <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
-          <span>{rows.length ? `${offset + 1}–${Math.min(offset + rows.length, total)} of ${total}` : `0 of ${total}`}</span>
-          <div className="flex gap-2">
-            <Button variant="outline" size="sm" disabled={offset === 0 || query.isFetching} onClick={() => setOffset(Math.max(0, offset - limit))}>Previous</Button>
-            <Button variant="outline" size="sm" disabled={offset + limit >= total || query.isFetching} onClick={() => setOffset(offset + limit)}>Next</Button>
-          </div>
-        </div>
+      {!query.isLoading && !query.isError && rows.length > 0 ? (
+        <Pagination
+          page={currentPage}
+          pageSize={limit}
+          itemCount={visibleRows.length}
+          totalItems={total}
+          loading={query.isFetching}
+          onPageChange={(nextPage) => {
+            if (config.paginate) setOffset((nextPage - 1) * limit);
+            else setClientPage(nextPage);
+          }}
+        />
       ) : null}
       {/* Voucher create dialog */}
       {isVoucherView && active ? (

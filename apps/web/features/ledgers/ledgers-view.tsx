@@ -10,6 +10,7 @@ import { ErrorState } from "@/components/feedback/error-state";
 import { PageHeader } from "@/components/layout/page-header";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Pagination } from "@/components/ui/pagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useActiveCompany } from "@/features/companies/company-selector";
 import { ApiError } from "@/lib/api/errors";
@@ -222,22 +223,14 @@ export function LedgersView() {
             </div>
           )}
 
-          <div className="no-print flex items-center justify-between text-xs text-muted-foreground">
-            <span>
-              {view.total} {view.total === 1 ? "ledger" : "ledgers"}
-              {view.total > PAGE_SIZE ? ` · page ${view.page} of ${view.pageCount}` : ""}
-            </span>
-            {view.pageCount > 1 ? (
-              <div className="flex gap-2">
-                <Button size="sm" variant="outline" disabled={view.page <= 1} onClick={() => setPage(view.page - 1)}>
-                  Previous
-                </Button>
-                <Button size="sm" variant="outline" disabled={view.page >= view.pageCount} onClick={() => setPage(view.page + 1)}>
-                  Next
-                </Button>
-              </div>
-            ) : null}
-          </div>
+          <Pagination
+            page={view.page}
+            pageSize={PAGE_SIZE}
+            itemCount={view.rows.length}
+            totalItems={view.total}
+            noun={view.total === 1 ? "ledger" : "ledgers"}
+            onPageChange={setPage}
+          />
         </div>
       )}
       {offline ? <p className="mt-3 text-xs text-muted-foreground">Start the connector on the Tally computer, then refresh.</p> : null}

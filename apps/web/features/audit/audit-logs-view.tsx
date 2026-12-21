@@ -2,12 +2,13 @@
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { DEFAULT_PAGE_SIZE, Pagination } from "@/components/ui/pagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useState } from "react";
 
 import { useAuditLogs } from "./api";
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = DEFAULT_PAGE_SIZE;
 
 function formatDate(value: string): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
@@ -64,12 +65,15 @@ export function AuditLogsView() {
                 </tbody>
               </table>
             </div>
-            <div className="mt-4 flex items-center justify-between text-sm text-muted-foreground">
-              <span>{offset + 1}–{Math.min(offset + query.data.items.length, query.data.total)} of {query.data.total}</span>
-              <div className="flex gap-2">
-                <Button variant="outline" size="sm" disabled={offset === 0 || query.isFetching} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>Previous</Button>
-                <Button variant="outline" size="sm" disabled={offset + PAGE_SIZE >= query.data.total || query.isFetching} onClick={() => setOffset(offset + PAGE_SIZE)}>Next</Button>
-              </div>
+            <div className="mt-4">
+              <Pagination
+                page={Math.floor(offset / PAGE_SIZE) + 1}
+                pageSize={PAGE_SIZE}
+                itemCount={query.data.items.length}
+                totalItems={query.data.total}
+                loading={query.isFetching}
+                onPageChange={(nextPage) => setOffset((nextPage - 1) * PAGE_SIZE)}
+              />
             </div>
           </>
         ) : null}
