@@ -14,7 +14,7 @@ connects locally to TallyPrime/Tally.ERP 9. It does not require an inbound port 
   does not need .NET installed.
 - This combined legacy installer uses .NET 6, which is out of support. Use it only when Windows 8.1
   compatibility is required; for Windows 10 only, prefer the supported .NET 8 build.
-- The API published at `https://api.zotaro.xyz`, reachable from the Bridge PC.
+- The API published at `https://api.tallyentry.com`, reachable from the Bridge PC.
 
 ## 2. Build the Windows installer
 
@@ -25,7 +25,7 @@ From the project root on a build PC, run:
 ```
 
 This builds the Bridge setup executable. The website download is versioned as
-`apps\web\public\bridge\TallyEntryBridge-Setup-1.0.8-background.exe`.
+`apps\web\public\bridge\TallyEntryBridge-Setup-1.0.11.exe`.
 The generated installer installs the Visual C++ runtime, then opens the Bridge setup window. It requests
 administrator access, shows the default cloud URL and Tally host/port, and installs the Bridge under
 `C:\Program Files\TallyEntry\Bridge` as a delayed automatic Windows service when you select
@@ -46,7 +46,7 @@ device credentials and job state.
 
 In the setup app, configure:
 
-- **Cloud base URL**: defaults to `https://api.zotaro.xyz`.
+- **Cloud base URL**: defaults to `https://api.tallyentry.com`.
 - **Tally host / IP** and **Tally port**: defaults to `127.0.0.1` and `9000`. Use the Tally PC's LAN
   address if Tally runs on another PC.
 - **Website connector code**: enter the one-time code for the connector you registered in the
@@ -108,7 +108,7 @@ again as described above; re-pair only if you removed the data directory or need
   Windows Event Viewer → Windows Logs → Application.
 - **Connector stays offline:** use the setup app's **Website connector** details. If credentials
   were rejected, issue a fresh code on the website, enter it, and save again. If the cloud connection
-  times out, allow outbound HTTPS/WebSocket traffic to `api.zotaro.xyz` through the PC's firewall or
+  times out, allow outbound HTTPS/WebSocket traffic to `api.tallyentry.com` through the PC's firewall or
   proxy.
 - **Tally is unreachable:** verify Tally is running, its HTTP/XML interface is enabled, and the
   configured host/port is reachable from this PC. Add only the required host/port to

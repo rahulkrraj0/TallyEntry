@@ -20,7 +20,7 @@ The installer supports 64-bit Windows 8.1 and Windows 10. Windows 8.0 is not
 supported. It uses .NET 6, which is out of Microsoft support; use this combined
 legacy build only when Windows 8.1 compatibility is required.
 
-Silent install: TallyEntryBridge-Setup.exe /S /CLOUD=https://api.zotaro.xyz /HOST=127.0.0.1 /PORT=9000 /DEVICE=PC-01 /CODE=XXXX
+Silent install: TallyEntryBridge-Setup.exe /S /CLOUD=https://api.tallyentry.com /HOST=127.0.0.1 /PORT=9000 /DEVICE=PC-01 /CODE=XXXX
 
 Automatic updates
 -----------------

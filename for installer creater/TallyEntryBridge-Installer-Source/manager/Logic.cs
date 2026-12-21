@@ -15,7 +15,7 @@ namespace TallyEntry.Bridge.Manager
 {
     public class BridgeSettings
     {
-        public const string DefaultCloudUrl = "https://api.zotaro.xyz";
+        public const string DefaultCloudUrl = "https://api.tallyentry.com";
         public const string DefaultHost = "127.0.0.1";
         public const int DefaultPort = 9000;
         public const string DefaultWebsiteUrl = "https://te.zotaro.xyz";

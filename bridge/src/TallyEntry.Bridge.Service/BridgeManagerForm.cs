@@ -233,7 +233,7 @@ internal sealed class BridgeManagerForm : Form
             var section = root["TallyEntryBridge"] ?? throw new InvalidDataException("TallyEntryBridge settings are missing.");
             var endpoint = section["ApprovedEndpoints"]?.AsArray().FirstOrDefault();
 
-            _cloudUrl.Text = section["CloudBaseUrl"]?.GetValue<string>() ?? "https://api.zotaro.xyz";
+            _cloudUrl.Text = section["CloudBaseUrl"]?.GetValue<string>() ?? "https://api.tallyentry.com";
             _tallyHost.Text = endpoint?["Host"]?.GetValue<string>() ?? "127.0.0.1";
             _tallyPort.Value = Math.Clamp(endpoint?["Port"]?.GetValue<int>() ?? 9000, 1, 65535);
             _pairingCode.Text = section["PairingCode"]?.GetValue<string>() ?? "";

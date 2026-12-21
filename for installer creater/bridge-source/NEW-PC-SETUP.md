@@ -14,7 +14,7 @@ connects locally to TallyPrime/Tally.ERP 9. It does not require an inbound port 
   does not need .NET installed.
 - This combined legacy installer uses .NET 6, which is out of support. Use it only when Windows 8.1
   compatibility is required; for Windows 10 only, prefer the supported .NET 8 build.
-- The API published at `https://api.zotaro.xyz`, reachable from the Bridge PC.
+- The API published at `https://api.tallyentry.com`, reachable from the Bridge PC.
 
 ## 2. Build the Windows installer
 
@@ -40,7 +40,7 @@ device credentials and job state.
 
 In the setup app, configure:
 
-- **Cloud base URL**: defaults to `https://api.zotaro.xyz`.
+- **Cloud base URL**: defaults to `https://api.tallyentry.com`.
 - **Tally host / IP** and **Tally port**: defaults to `127.0.0.1` and `9000`. Use the Tally PC's LAN
   address if Tally runs on another PC.
 - **Website connector code**: enter the one-time code for the connector you registered in the
@@ -93,7 +93,7 @@ again as described above; re-pair only if you removed the data directory or need
 
 - **Service fails immediately:** confirm the installed `appsettings.json` is valid JSON and check
   Windows Event Viewer → Windows Logs → Application.
-- **Connector stays offline:** verify outbound HTTPS/WebSocket access to `api.zotaro.xyz`, confirm
+- **Connector stays offline:** verify outbound HTTPS/WebSocket access to `api.tallyentry.com`, confirm
   the pairing code was copied before it expired, and inspect the service logs.
 - **Tally is unreachable:** verify Tally is running, its HTTP/XML interface is enabled, and the
   configured host/port is reachable from this PC. Add only the required host/port to

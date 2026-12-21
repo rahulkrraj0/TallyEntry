@@ -77,7 +77,7 @@ are unchanged; the worker wakes as soon as a job arrives. Queries are answered i
 Wire format and runbook: the API repo's `INTEGRATION.md`.
 
 For a Windows PC installation walkthrough, see [NEW-PC-SETUP.md](NEW-PC-SETUP.md). The default service
-configuration targets `https://api.zotaro.xyz`; the published API hostname must route to the API service.
+configuration targets `https://api.tallyentry.com`; the published API hostname must route to the API service.
 
 `tools/TallyEntry.Bridge.E2EHost` runs a mock Tally plus the real Bridge for the API's end-to-end tests (not shipped).
 Offline restore in a sandbox without NuGet access: `dotnet restore <project> --configfile <empty-feed nuget.config>`.

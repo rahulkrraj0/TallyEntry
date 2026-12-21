@@ -25,10 +25,10 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 32
 BrandingText "TallyEntry Bridge installer"
 
-VIProductVersion "1.0.8.0"
+VIProductVersion "1.0.11.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "FileDescription" "${APP} installer"
-VIAddVersionKey "FileVersion" "1.0.8.0"
+VIAddVersionKey "FileVersion" "1.0.11.0"
 VIAddVersionKey "CompanyName" "TallyEntry"
 
 !define MUI_ICON "assets\app.ico"
@@ -79,7 +79,7 @@ Function .onInit
   SetRegView 64
   SetShellVarContext all
   ; Defaults (also used for silent installs)
-  StrCpy $Cloud "https://api.zotaro.xyz"
+  StrCpy $Cloud "https://api.tallyentry.com"
   StrCpy $Host "127.0.0.1"
   StrCpy $Port "9000"
   ReadEnvStr $Device COMPUTERNAME
@@ -364,7 +364,7 @@ Section "Install"
   ${EndIf}
   WriteINIStr "$SMPROGRAMS\TallyEntry\TallyEntry Website.url" "InternetShortcut" "URL" "https://te.zotaro.xyz"
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "${APP}"
-  WriteRegStr HKLM "${UNINSTKEY}" "DisplayVersion" "1.0.8"
+  WriteRegStr HKLM "${UNINSTKEY}" "DisplayVersion" "1.0.11"
   WriteRegStr HKLM "${UNINSTKEY}" "Publisher" "TallyEntry"
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\app.ico"
   WriteRegStr HKLM "${UNINSTKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
