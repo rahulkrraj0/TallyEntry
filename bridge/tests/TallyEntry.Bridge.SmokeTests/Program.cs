@@ -1153,6 +1153,32 @@ await T("Vouchers: lines are normalised (debit negative -> IsDebit, positive amo
     var p1 = page.Vouchers.Single(v => v.Number == "P-1"); Is(p1.Optional, "optional flag");
     Eq(p1.Entries.Count, 2, "legacy LEDGERENTRIES.LIST parsed"); var pi = p1.Inventory.Single(); Eq(pi.Quantity, 5.5m, "fractional qty"); Eq(pi.Unit, "Kg", "kg"); Is(pi.IsInward, "purchase is inward");
     await Task.CompletedTask; });
+await T("Voucher detail prefers ALL* entries over duplicate legacy aliases", async () =>
+{
+    const string response = """
+        <ENVELOPE><BODY><DATA><COLLECTION><VOUCHER>
+          <GUID>both-shapes</GUID><MASTERID>1</MASTERID><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+          <VOUCHERNUMBER>S-69</VOUCHERNUMBER><DATE>20261020</DATE><AMOUNT>8978.00</AMOUNT>
+          <ALLLEDGERENTRIES.LIST><LEDGERNAME>Maaz Hosiery</LEDGERNAME><AMOUNT>-8978.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST><LEDGERNAME>Sales Account</LEDGERNAME><AMOUNT>8550.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST><LEDGERNAME>Output IGST</LEDGERNAME><AMOUNT>427.50</AMOUNT></ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST><LEDGERNAME>Round Off</LEDGERNAME><AMOUNT>0.50</AMOUNT></ALLLEDGERENTRIES.LIST>
+          <LEDGERENTRIES.LIST><LEDGERNAME>Maaz Hosiery</LEDGERNAME><AMOUNT>-8978.00</AMOUNT></LEDGERENTRIES.LIST>
+          <LEDGERENTRIES.LIST><LEDGERNAME>Output IGST</LEDGERNAME><AMOUNT>427.50</AMOUNT></LEDGERENTRIES.LIST>
+          <LEDGERENTRIES.LIST><LEDGERNAME>Round Off</LEDGERNAME><AMOUNT>0.50</AMOUNT></LEDGERENTRIES.LIST>
+          <ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>Girlsvest V03</STOCKITEMNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+            <BILLEDQTY>190 Pcs</BILLEDQTY><RATE>45/Pcs</RATE><AMOUNT>8550.00</AMOUNT></ALLINVENTORYENTRIES.LIST>
+          <INVENTORYENTRIES.LIST><STOCKITEMNAME>Girlsvest V03</STOCKITEMNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+            <BILLEDQTY>190 Pcs</BILLEDQTY><RATE>45/Pcs</RATE><AMOUNT>8550.00</AMOUNT></INVENTORYENTRIES.LIST>
+        </VOUCHER></COLLECTION></DATA></BODY></ENVELOPE>
+        """;
+    var voucher = TallyResponseParser.ParseVoucherDetails(response).Single();
+    Eq(voucher.Entries.Count, 4, "entries should not be duplicated across aliases");
+    Eq(voucher.Amount, 8978m, "debit total should match the invoice");
+    Eq(voucher.Inventory.Count, 1, "inventory line should not be duplicated across aliases");
+    Eq(voucher.Inventory.Single().Quantity, 190m, "inventory quantity");
+    await Task.CompletedTask;
+});
 await T("Vouchers: filter by type / ledger / stock item / guid / period, ordered, paged, and lines dropped unless asked for", async () => {
     using var e = new Env(); var q = Rq(e);
     string Seed(string type, string no, string date, string ledger, string item) => e.Mock.SeedVoucherWithLines("Demo Co", type, no, date,

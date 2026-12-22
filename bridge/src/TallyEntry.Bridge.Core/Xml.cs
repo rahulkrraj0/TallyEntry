@@ -738,7 +738,10 @@ public static class TallyResponseParser
         Items(xml, "VOUCHER", out _).Select(e =>
         {
             var entries = new List<VoucherEntry>();
-            foreach (var l in e.Elements().Where(x => x.Name.LocalName is "ALLLEDGERENTRIES.LIST" or "LEDGERENTRIES.LIST"))
+            var ledgerEntries = e.Elements().Where(x => x.Name.LocalName == "ALLLEDGERENTRIES.LIST").ToList();
+            if (ledgerEntries.Count == 0)
+                ledgerEntries = e.Elements().Where(x => x.Name.LocalName == "LEDGERENTRIES.LIST").ToList();
+            foreach (var l in ledgerEntries)
             {
                 var amount = Dec(l.Element("AMOUNT")?.Value);
                 if (amount == 0m) continue;
@@ -759,7 +762,10 @@ public static class TallyResponseParser
                     allocations));
             }
             var stock = new List<InventoryEntry>();
-            foreach (var i in e.Elements().Where(x => x.Name.LocalName is "ALLINVENTORYENTRIES.LIST" or "INVENTORYENTRIES.LIST"))
+            var inventoryEntries = e.Elements().Where(x => x.Name.LocalName == "ALLINVENTORYENTRIES.LIST").ToList();
+            if (inventoryEntries.Count == 0)
+                inventoryEntries = e.Elements().Where(x => x.Name.LocalName == "INVENTORYENTRIES.LIST").ToList();
+            foreach (var i in inventoryEntries)
             {
                 var name = i.Element("STOCKITEMNAME")?.Value.Trim() ?? "";
                 if (name.Length == 0) continue;
