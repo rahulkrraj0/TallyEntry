@@ -53,7 +53,7 @@ const DOCUMENTS_PAGE_SIZE = 50;
 type MissingMaster =
   | { kind: "ledger"; name: string; parentGroup: string }
   | { kind: "voucher-type"; name: string }
-  | { kind: "stock-item"; name: string; unit: string; productCode: string }
+  | { kind: "stock-item"; name: string; unit: string }
   | { kind: "unit"; name: string };
 
 function suggestedLedgerGroup(name: string, voucherType: string): string {
@@ -73,7 +73,6 @@ function suggestedLedgerGroup(name: string, voucherType: string): string {
 
 function collectMissingMasters(vouchers: ImportPreview["vouchers"]): MissingMaster[] {
   const missing = new Map<string, MissingMaster>();
-  const productCodes = new Map<string, Set<string>>();
   for (const voucher of vouchers) {
     for (const error of voucher.errors) {
       const voucherType = error.match(/^Voucher type '([^']+)' does not exist in Tally/);
@@ -121,15 +120,7 @@ function collectMissingMasters(vouchers: ImportPreview["vouchers"]): MissingMast
           kind: "stock-item",
           name: stockItemName,
           unit: item?.unit ?? "",
-          productCode: "",
         });
-        const code = item?.hsn_code.trim();
-        if (code) {
-          const key = stockItemName.toLowerCase();
-          const codes = productCodes.get(key) ?? new Set<string>();
-          codes.add(code);
-          productCodes.set(key, codes);
-        }
         continue;
       }
 
@@ -141,15 +132,6 @@ function collectMissingMasters(vouchers: ImportPreview["vouchers"]): MissingMast
           name: unitName,
         });
       }
-    }
-  }
-  for (const [key, master] of missing) {
-    if (master.kind !== "stock-item") continue;
-    const codes = productCodes.get(master.name.toLowerCase());
-    if (codes?.size === 1) master.productCode = [...codes][0] ?? "";
-    else if (codes && codes.size > 1) {
-      master.productCode = "";
-      missing.set(key, master);
     }
   }
   return [...missing.values()];
@@ -1650,7 +1632,6 @@ function ImportPreviewPanel({
                                             kind: "stock-item",
                                             name: item.stock_item,
                                             unit: item.unit,
-                                            productCode: item.hsn_code,
                                             voucher,
                                             inventoryIndex: index,
                                           })}
@@ -1857,7 +1838,6 @@ function ImportPreviewPanel({
           open
           initialName={stockItemToCreate.name}
           initialUnit={stockItemToCreate.unit}
-          initialProductCode={stockItemToCreate.productCode}
           onClose={() => setStockItemToCreate(null)}
           onResult={(result, what) => {
             setStockItemToCreate(null);

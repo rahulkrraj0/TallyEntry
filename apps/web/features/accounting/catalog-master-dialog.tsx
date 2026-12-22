@@ -528,7 +528,7 @@ export function CatalogMasterDialog({
         ) : null}
         {endpoint === "stock-items" ? (
           <>
-            <FormField id="master-product-code" label="Product code (optional; HSN if available)">
+            <FormField id="master-product-code" label="Product code (optional)">
               <Input
                 id="master-product-code"
                 value={String(values.product_code)}
