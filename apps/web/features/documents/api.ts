@@ -64,6 +64,7 @@ const importVoucherSchema = z.object({
     amount: decimalSchema,
     direction: z.enum(["in", "out"]),
     hsn_code: z.string(),
+    product_code: z.string().default(""),
     gst_rate: decimalSchema.nullable(),
     additional_description: z.string(),
   })).default([]),

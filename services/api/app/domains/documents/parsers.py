@@ -85,6 +85,7 @@ class InventoryLine:
     additional_description: str = ""
     accounting_ledger_candidates: tuple[str, ...] | None = None
     accounting_ledger: str | None = None
+    product_code: str = ""
 
 
 @dataclass
@@ -464,6 +465,8 @@ def _vouchrit_columns(header: list[Any]) -> dict[str, int]:
             name = "stock_item"
         elif key == "hsn code":
             name = "hsn"
+        elif key in {"product code", "item code", "part no", "part number", "sku"}:
+            name = "product_code"
         elif key == "rate":
             name = "rate"
         elif key == "quantity" or key.startswith("quantity "):
@@ -593,7 +596,9 @@ def _parse_vouchrit_template(
     current_key: tuple[Any, ...] | None = None
     totals: dict[str, Decimal] = {}
     explicit_totals: dict[str, Decimal] = {}
-    has_template_metadata = any(field in columns for field in ("gstin", "place", "hsn", "gst_rate", "additional_description"))
+    has_template_metadata = any(field in columns for field in (
+        "gstin", "place", "hsn", "product_code", "gst_rate", "additional_description"
+    ))
     rounded_fractional_tax = False
 
     def finish() -> None:
@@ -732,6 +737,7 @@ def _parse_vouchrit_template(
                         stock_item=stock_item, quantity=quantity, unit=str(get("unit") or "").strip(),
                         rate=rate, amount=amount, direction="out" if voucher_type in {"Sales", "Debit Note"} else "in",
                         hsn_code=str(get("hsn") or "").strip(),
+                        product_code=str(get("product_code") or "").strip(),
                         gst_rate=gst_rate,
                         additional_description=str(get("additional_description") or "").strip(),
                         accounting_ledger_candidates=(particulars,) if particulars else _MAIN_LEDGER_CANDIDATES[voucher_type],
@@ -800,6 +806,10 @@ def _parse_tax_invoice_workbook(
                 section_columns.setdefault("sgst", column)
             if "total" in label and "amount" in label and "taxinvoice" in label:
                 section_columns.setdefault("invoice_total", column)
+            if any(code_label in label for code_label in (
+                "product code", "item code", "part no", "part number", "sku",
+            )):
+                section_columns.setdefault("product_code", column)
             if label.strip() in {"name", "item name", "description of goods", "description"}:
                 section_columns.setdefault("item", column)
             if "hsn" in label:
@@ -810,7 +820,7 @@ def _parse_tax_invoice_workbook(
         columns = {
             "party": 0, "gstin": 2, "number": 3, "date": 4, "item": 5,
             "hsn": 6, "quantity": 7, "taxable": 8, "igst": 9, "cgst": 10,
-            "sgst": 11, "invoice_total": 12,
+            "sgst": 11, "invoice_total": 12, "product_code": 13,
         }
         columns.update(section_columns)
         legacy_columns = {
@@ -989,6 +999,7 @@ def _parse_tax_invoice_workbook(
                         amount=taxable_amount,
                         direction="in" if is_purchase else "out",
                         hsn_code=text(cell(row, columns["hsn"])),
+                        product_code=text(cell(row, columns["product_code"])),
                         accounting_ledger_candidates=_MAIN_LEDGER_CANDIDATES[voucher_type],
                     ))
                 except ValueError as exc:
@@ -3486,8 +3497,13 @@ def _extract_inventory_from_pdf_tables(tables: list[list[list[str | None]]]) -> 
             for col_i, cell in enumerate(cells):
                 if not cell:
                     continue
-                if any(k in cell for k in ("description", "particulars", "item", "goods", "product")) and "desc" not in found:
+                code_header = any(k in cell for k in (
+                    "product code", "item code", "part no", "part number", "sku",
+                ))
+                if any(k in cell for k in ("description", "particulars", "item", "goods", "product")) and not code_header and "desc" not in found:
                     found["desc"] = col_i
+                elif code_header and "product_code" not in found:
+                    found["product_code"] = col_i
                 elif any(k in cell for k in ("hsn", "sac")) and "hsn" not in found:
                     found["hsn"] = col_i
                 elif any(k in cell for k in ("qty", "quantity")) and "qty" not in found:
@@ -3510,6 +3526,7 @@ def _extract_inventory_from_pdf_tables(tables: list[list[list[str | None]]]) -> 
             raw_qty = str(row[col_map["qty"]] or "") if "qty" in col_map and col_map["qty"] < len(row) else ""
             raw_rate = str(row[col_map["rate"]] or "") if "rate" in col_map and col_map["rate"] < len(row) else ""
             raw_hsn = " ".join(str(row[col_map["hsn"]] or "").split()) if "hsn" in col_map and col_map["hsn"] < len(row) else ""
+            raw_product_code = " ".join(str(row[col_map["product_code"]] or "").split()) if "product_code" in col_map and col_map["product_code"] < len(row) else ""
             amt_m = re.search(r"(\d[\d,]*(?:\.\d{1,2})?)", raw_amt)
             if not amt_m:
                 continue
@@ -3536,6 +3553,7 @@ def _extract_inventory_from_pdf_tables(tables: list[list[list[str | None]]]) -> 
                 amount=amount,
                 direction="",
                 hsn_code=raw_hsn[:16],
+                product_code=raw_product_code[:100],
             ))
         if items:
             return items

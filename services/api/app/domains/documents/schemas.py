@@ -68,6 +68,7 @@ class ImportInventory(BaseModel):
     amount: Decimal
     direction: Literal["in", "out"]
     hsn_code: str = ""
+    product_code: str = ""
     gst_rate: Decimal | None = None
     additional_description: str = ""
 
@@ -120,6 +121,7 @@ class ImportInventoryEdit(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=18, decimal_places=4)
     direction: Literal["in", "out"]
     hsn_code: str = Field(default="", max_length=32)
+    product_code: str = Field(default="", max_length=100)
     gst_rate: Decimal | None = Field(default=None, ge=0, max_digits=8, decimal_places=4)
     additional_description: str = Field(default="", max_length=1000)
 

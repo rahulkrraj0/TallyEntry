@@ -46,6 +46,7 @@ import {
   type ImportVoucherEdit,
 } from "./api";
 import { findTallyUnit, type TallyUnitOption } from "./unit-matching";
+import { stockItemCodeFromInvoice } from "./stock-item-code";
 import { applyPartySelection, applySellerBuyerSelection, buildInvoicePartyOptions, counterpartyRoleLabel } from "./invoice-party";
 
 const DOCUMENTS_PAGE_SIZE = 50;
@@ -53,7 +54,7 @@ const DOCUMENTS_PAGE_SIZE = 50;
 type MissingMaster =
   | { kind: "ledger"; name: string; parentGroup: string }
   | { kind: "voucher-type"; name: string }
-  | { kind: "stock-item"; name: string; unit: string }
+  | { kind: "stock-item"; name: string; unit: string; productCode: string }
   | { kind: "unit"; name: string };
 
 function suggestedLedgerGroup(name: string, voucherType: string): string {
@@ -120,6 +121,7 @@ function collectMissingMasters(vouchers: ImportPreview["vouchers"]): MissingMast
           kind: "stock-item",
           name: stockItemName,
           unit: item?.unit ?? "",
+          productCode: item ? stockItemCodeFromInvoice(item) : "",
         });
         continue;
       }
@@ -1585,6 +1587,7 @@ function ImportPreviewPanel({
                                 ["Rate", "rate"],
                                 ["Amount", "amount"],
                                 ["HSN/SAC", "hsn_code"],
+                                ["Product code", "product_code"],
                                 ["GST rate", "gst_rate"],
                                 ["Additional description", "additional_description"],
                               ] as const).map(([label, key]) => (
@@ -1632,6 +1635,7 @@ function ImportPreviewPanel({
                                             kind: "stock-item",
                                             name: item.stock_item,
                                             unit: item.unit,
+                                            productCode: stockItemCodeFromInvoice(item),
                                             voucher,
                                             inventoryIndex: index,
                                           })}
@@ -1719,6 +1723,7 @@ function ImportPreviewPanel({
                               <span className="font-medium">{item.stock_item}: </span>
                               {item.quantity} {item.unit} × {item.rate} · {item.amount}
                               {item.hsn_code ? ` · HSN ${item.hsn_code}` : ""}
+                              {item.product_code ? ` · Product code ${item.product_code}` : ""}
                               {item.gst_rate !== null && item.gst_rate !== "" ? ` · GST ${item.gst_rate}%` : ""}
                               {item.additional_description ? ` · ${item.additional_description}` : ""}
                             </p>
@@ -1838,6 +1843,7 @@ function ImportPreviewPanel({
           open
           initialName={stockItemToCreate.name}
           initialUnit={stockItemToCreate.unit}
+          initialProductCode={stockItemToCreate.productCode}
           onClose={() => setStockItemToCreate(null)}
           onResult={(result, what) => {
             setStockItemToCreate(null);

@@ -528,13 +528,16 @@ export function CatalogMasterDialog({
         ) : null}
         {endpoint === "stock-items" ? (
           <>
-            <FormField id="master-product-code" label="Product code (optional)">
+            <FormField id="master-product-code" label="Product code / HSN (optional)">
               <Input
                 id="master-product-code"
                 value={String(values.product_code)}
                 onChange={(event) => set("product_code", event.target.value)}
                 maxLength={100}
               />
+              <p className="text-xs text-muted-foreground">
+                When opened from an invoice, its product code is used first; HSN is the fallback. Tally saves this as PARTNO.
+              </p>
             </FormField>
             <FormField id="master-category" label="Stock category (optional)">
               <select

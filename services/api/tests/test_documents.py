@@ -1924,6 +1924,7 @@ def test_tax_invoice_form_groups_contiguous_detail_rows_into_one_invoice():
 
 def test_tax_invoice_form_imports_sales_and_purchase_products_as_inventory_lines():
     from app.domains.documents.parsers import parse_sheet
+    from app.domains.documents.service import _voucher_out
 
     def row(**cells):
         values = [None] * 17
@@ -1933,31 +1934,35 @@ def test_tax_invoice_form_imports_sales_and_purchase_products_as_inventory_lines
 
     header = row(A="Name and address of", C="GSTIN", D="Taxinvoice No.", E="Date of Tax",
                  F="Name", G="HSN CODE", H="Quantity / Measure", I="Taxable value of goods",
-                 J="Amount IGST", K="Amount CGST", L="Amount SGST", M="Total amount of taxinvoice")
+                 J="Amount IGST", K="Amount CGST", L="Amount SGST", M="Total amount of taxinvoice",
+                 N="Product Code")
     rows = [
         row(D="M/S FAIZAN TRADING"), row(A="(ii) GSTIN", B="09DHEPA2215K1ZM"),
         row(F="SALE"), header, row(H="PC"),
         row(A="U.P", C="B2C", D="S-1", E=date(2026, 10, 3), F="Blue Shirt", G="6205", H=2,
+            N="SHIRT-01",
             I=100, J=0, K=2.5, L=2.5, M=105),
         row(A="U.P", C="B2C", D="S-1", E=date(2026, 10, 3), F="Red Shirt", G="6206", H=3,
+            N="SHIRT-02",
             I=150, J=0, K=3.75, L=3.75, M=157.5),
         row(D="M/S Rijavan And Sons"), row(A="(ii) TIN", C="09BTPPR6399A1ZZ"),
         row(F="PURCHASE"), header, row(H="PC"),
         row(A="SHIVANSHI KNITWEARS", C="03BDZPG1514L1ZF", D="P-1", E=date(2026, 10, 13),
-            F="Cotton Fabric", G="5208", H=4, I=200, J=10, K=0, L=0, M=210),
+            F="Cotton Fabric", G="5208", H=4, N="FAB-08", I=200, J=10, K=0, L=0, M=210),
         row(A="SHIVANSHI KNITWEARS", C="03BDZPG1514L1ZF", D="P-1", E=date(2026, 10, 13),
-            F="Lining Fabric", G="5903", H=5, I=300, J=15, K=0, L=0, M=315),
+            F="Lining Fabric", G="5903", H=5, N="FAB-03", I=300, J=15, K=0, L=0, M=315),
     ]
 
     parsed = parse_sheet(make_xlsx(rows), "itemized-tax-invoices.xlsx", None, "test", "Cash")
     assert len(parsed.vouchers) == 2
     sale, purchase = parsed.vouchers
     assert sale.voucher_type == "Sales" and sale.reference == "S-1"
-    assert [(line.stock_item, line.quantity, line.unit, line.rate, line.amount, line.direction, line.hsn_code)
+    assert [(line.stock_item, line.quantity, line.unit, line.rate, line.amount, line.direction, line.hsn_code, line.product_code)
             for line in sale.inventory] == [
-        ("Blue Shirt", Decimal("2"), "PC", Decimal("50.0000"), Decimal("100"), "out", "6205"),
-        ("Red Shirt", Decimal("3"), "PC", Decimal("50.0000"), Decimal("150"), "out", "6206"),
+        ("Blue Shirt", Decimal("2"), "PC", Decimal("50.0000"), Decimal("100"), "out", "6205", "SHIRT-01"),
+        ("Red Shirt", Decimal("3"), "PC", Decimal("50.0000"), Decimal("150"), "out", "6206", "SHIRT-02"),
     ]
+    assert [line.product_code for line in _voucher_out(sale, None).inventory] == ["SHIRT-01", "SHIRT-02"]
     assert purchase.voucher_type == "Purchase" and purchase.reference == "P-1"
     assert [(line.stock_item, line.quantity, line.unit, line.rate, line.amount, line.direction)
             for line in purchase.inventory] == [

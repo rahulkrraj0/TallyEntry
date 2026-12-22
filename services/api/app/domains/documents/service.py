@@ -312,6 +312,7 @@ def _voucher_out(d: parsers.Draft, posting: dict | None) -> s.ImportVoucher:
             s.ImportInventory(
                 stock_item=line.stock_item, quantity=line.quantity, unit=line.unit, rate=line.rate, amount=line.amount,
                 direction=line.direction, hsn_code=line.hsn_code, gst_rate=line.gst_rate,
+                product_code=line.product_code,
                 additional_description=line.additional_description,
             )
             for line in d.inventory
@@ -394,6 +395,7 @@ def _apply_voucher_edits(vouchers: list[parsers.Draft], edits: list[s.ImportVouc
                 amount=item.amount,
                 direction=item.direction,
                 hsn_code=item.hsn_code.strip(),
+                product_code=item.product_code.strip(),
                 gst_rate=item.gst_rate,
                 additional_description=item.additional_description.strip(),
                 accounting_ledger=old_inventory[index].accounting_ledger if index < len(old_inventory) else None,
