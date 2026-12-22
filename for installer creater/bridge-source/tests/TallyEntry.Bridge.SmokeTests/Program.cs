@@ -44,6 +44,7 @@ await T("Master import XML uses only the fixed stock item element and expected f
     var body = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", new("stock_item", Name: "Widget", Parent: "Finished Goods", Unit: "Nos", OpeningBalance: 2m, OpeningRate: 5.25m, ProductCode: "620429")));
     var item = body.Descendants("STOCKITEM").Single();
     Eq((string?)item.Attribute("ACTION"), "Create", "action");
+    Eq(item.Element("PARENT")?.Value, "Finished Goods", "stock group parent");
     Eq(item.Element("BASEUNITS")?.Value, "Nos", "base unit");
     Eq(item.Element("PARTNO")?.Value, "620429", "product code");
     Eq(item.Element("OPENINGVALUE")?.Value, "10.50", "opening value");

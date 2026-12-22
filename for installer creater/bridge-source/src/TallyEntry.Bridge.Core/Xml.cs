@@ -243,6 +243,11 @@ public static class TallyXmlBuilder
         var primaryGroup = s.Kind == "group" && string.Equals(s.Parent?.Trim(), "Primary", StringComparison.OrdinalIgnoreCase);
         if (primaryGroup || (s.Kind == "group" && action == "Create" && string.IsNullOrWhiteSpace(s.Parent)))
             message.Add(new XElement("PARENT"));
+        else if (s.Kind == "stock_item" && action == "Create")
+            message.Add(new XElement("PARENT",
+                string.IsNullOrWhiteSpace(s.Parent) || string.Equals(s.Parent.Trim(), "Primary", StringComparison.OrdinalIgnoreCase)
+                    ? "Primary"
+                    : s.Parent));
         else if (s.Parent != null && !(s.Kind == "stock_group" && action == "Create" && string.IsNullOrWhiteSpace(s.Parent)))
             message.Add(new XElement("PARENT", s.Parent));
         if (!string.IsNullOrWhiteSpace(s.Category)) message.Add(new XElement("CATEGORY", s.Category));

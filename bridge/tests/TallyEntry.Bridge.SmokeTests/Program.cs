@@ -45,6 +45,7 @@ await T("Master import XML uses only the fixed stock item element and expected f
     var body = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", new("stock_item", Name: "Widget", Parent: "Finished Goods", Unit: "Nos", OpeningBalance: 2m, OpeningRate: 5.25m, ProductCode: "620429")));
     var item = body.Descendants("STOCKITEM").Single();
     Eq((string?)item.Attribute("ACTION"), "Create", "action");
+    Eq(item.Element("PARENT")?.Value, "Finished Goods", "stock group parent");
     Eq(item.Element("BASEUNITS")?.Value, "Nos", "base unit");
     Eq(item.Element("PARTNO")?.Value, "620429", "product code");
     Eq(item.Element("OPENINGVALUE")?.Value, "10.50", "opening value");
@@ -303,9 +304,12 @@ await T("Invoice XML puts party ledger first before CGST/SGST and allows optiona
     var stockItem = new MasterMutationSpec("stock_item", Name: "BABY SUIT", Parent: "", Unit: "Pcs", Category: "");
     Validators.Master(stockItem, create: true);
     var stockDoc = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", stockItem)).Descendants("STOCKITEM").Single();
-    Is(stockDoc.Element("PARENT") is null, "optional stock group omits PARENT");
+    Eq(stockDoc.Element("PARENT")?.Value, "Primary", "an unselected stock group must use Tally's Primary group");
     Is(stockDoc.Element("CATEGORY") is null, "optional stock category omits CATEGORY");
     Eq(stockDoc.Element("BASEUNITS")?.Value, "Pcs", "base unit");
+    var explicitPrimary = stockItem with { Name = "ANOTHER ITEM", Parent = "Primary" };
+    var primaryDoc = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", explicitPrimary)).Descendants("STOCKITEM").Single();
+    Eq(primaryDoc.Element("PARENT")?.Value, "Primary", "an explicit Primary parent must be preserved");
 
     var salesSpec = new VoucherSpec("Sales", new DateOnly(2026, 11, 23), "637", "Sales invoice 637",
         [

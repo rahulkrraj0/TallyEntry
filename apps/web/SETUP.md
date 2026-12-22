@@ -151,8 +151,8 @@ that hostname unless it is configured for PostgreSQL connections with the requir
 port, and TLS settings. The published Compose port 5433 is host-only and is not an HTTPS endpoint.
 
 The Tally Connector page's **Download Bridge** button serves
-`/bridge/TallyEntryBridge-Setup-1.0.11.exe`. Publish the built installer at
-`apps/web/public/bridge/TallyEntryBridge-Setup-1.0.11.exe` before deploying, so the
+`/bridge/TallyEntryBridge-Setup-1.0.12.exe`. Publish the built installer at
+`apps/web/public/bridge/TallyEntryBridge-Setup-1.0.12.exe` before deploying, so the
 button downloads the latest installer.
 
 ### Invoice OCR
