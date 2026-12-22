@@ -105,11 +105,11 @@ async def preview_import_edits(
     if body.check_tally:
         return await connector_read(service.preview_import(
             ctx, document_id, body.voucher_type, True, body.target_company_id, body.source_company_gstin,
-            body.sales_party_ledger, body.template_id, body.vouchers,
+            body.sales_party_ledger, body.template_id, body.vouchers, body.ledger_mappings,
         ))
     return await service.preview_import(
         ctx, document_id, body.voucher_type, False, body.target_company_id, body.source_company_gstin,
-        body.sales_party_ledger, body.template_id, body.vouchers,
+        body.sales_party_ledger, body.template_id, body.vouchers, body.ledger_mappings,
     )
 
 

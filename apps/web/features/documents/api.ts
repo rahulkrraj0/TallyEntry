@@ -180,6 +180,7 @@ export function useImportPreview(
     voucherType?: string;
     templateId?: string;
     vouchers?: ImportVoucherEdit[];
+    ledgerMappings?: Record<string, string>;
     enabled?: boolean;
   } = {},
 ) {
@@ -200,6 +201,7 @@ export function useImportPreview(
             voucher_type: options.voucherType,
             template_id: options.templateId,
             vouchers: options.vouchers,
+            ledger_mappings: options.ledgerMappings,
           },
           signal,
         },
@@ -237,6 +239,7 @@ export function usePostDocumentImport(companyId: string, documentId: string) {
       voucher_type?: string;
       template_id?: string;
       vouchers?: ImportVoucherEdit[];
+      ledger_mappings?: Record<string, string>;
     }) =>
       apiRequest(`/companies/${companyId}/documents/${documentId}/import/post`, importPostResultSchema, {
         method: "POST",

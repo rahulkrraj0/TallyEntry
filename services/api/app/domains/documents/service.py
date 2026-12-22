@@ -412,6 +412,37 @@ def _apply_voucher_edits(vouchers: list[parsers.Draft], edits: list[s.ImportVouc
         parsers.validate(draft)
 
 
+def _apply_ledger_mappings(vouchers: list[parsers.Draft], mappings: dict[str, str] | None) -> None:
+    if not mappings:
+        return
+    by_source = {source.strip().casefold(): target.strip() for source, target in mappings.items()}
+
+    def mapped(name: str | None) -> str | None:
+        if not name:
+            return None
+        return by_source.get(name.strip().casefold())
+
+    def mapped_candidate(candidates: tuple[str, ...] | None) -> str | None:
+        for candidate in candidates or ():
+            target = mapped(candidate)
+            if target:
+                return target
+        return None
+
+    for draft in vouchers:
+        draft.party = mapped(draft.party) or draft.party
+        for line in draft.lines:
+            target = mapped_candidate(line.ledger_candidates) or mapped(line.ledger)
+            if target:
+                line.ledger = target
+                line.ledger_candidates = None
+        for line in draft.inventory:
+            target = mapped(line.accounting_ledger) or mapped_candidate(line.accounting_ledger_candidates)
+            if target:
+                line.accounting_ledger = target
+                line.accounting_ledger_candidates = None
+
+
 async def _tally_names(
     ctx: CompanyContext, *, include_stock_items: bool = False
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
@@ -474,7 +505,13 @@ def _check_against_tally(
             base_unit = stock_item_units.get(match.casefold(), "")
             if base_unit:
                 line.unit = units.get(base_unit.casefold(), base_unit) if units is not None else base_unit
-        if line.accounting_ledger_candidates:
+        if line.accounting_ledger:
+            accounting_ledger = ledgers.get(line.accounting_ledger.casefold())
+            if accounting_ledger:
+                line.accounting_ledger = accounting_ledger
+            else:
+                d.errors.append(f"Ledger '{line.accounting_ledger}' does not exist in Tally.")
+        elif line.accounting_ledger_candidates:
             accounting_ledger = next(
                 (ledgers[name.casefold()] for name in line.accounting_ledger_candidates if name.casefold() in ledgers),
                 None,
@@ -695,12 +732,14 @@ async def preview_import(
     sales_party_ledger: str | None = None,
     template_id: uuid.UUID | None = None,
     voucher_edits: list[s.ImportVoucherEdit] | None = None,
+    ledger_mappings: dict[str, str] | None = None,
 ) -> s.ImportPreview:
     doc = await get_document(ctx, doc_id)
     template = await get_template(ctx.session, ctx, template_id, "invoice") if template_id else None
     target_ctx = await _target_context(ctx, target_company_id) if (_is_ocr_import(doc) or check_tally) else ctx
     parsed, _ = await _parse_or_record(ctx, doc, voucher_type, sales_party_ledger, target_ctx.company.gstin, template)
     _apply_voucher_edits(parsed.vouchers, voucher_edits)
+    _apply_ledger_mappings(parsed.vouchers, ledger_mappings)
     sources = _source_companies(parsed.vouchers)
     vouchers_to_show = _for_source(parsed.vouchers, source_company_gstin)
     if check_tally:
@@ -743,6 +782,7 @@ async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPost
     target_ctx = await _target_context(ctx, body.target_company_id)
     parsed, active_template = await _parse_or_record(ctx, doc, body.voucher_type, body.sales_party_ledger, target_ctx.company.gstin, template)
     _apply_voucher_edits(parsed.vouchers, body.vouchers)
+    _apply_ledger_mappings(parsed.vouchers, body.ledger_mappings)
     sources = _source_companies(parsed.vouchers)
     if sources and not body.source_company_gstin:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose which business section to import.")

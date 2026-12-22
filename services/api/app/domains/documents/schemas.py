@@ -158,7 +158,29 @@ class ImportPreview(BaseModel):
     source_companies: list[ImportSourceCompany] = Field(default_factory=list)
 
 
-class ImportPostRequest(BaseModel):
+class ImportLedgerMappings(BaseModel):
+    ledger_mappings: dict[str, str] = Field(default_factory=dict, max_length=1000)
+
+    @field_validator("ledger_mappings")
+    @classmethod
+    def validate_ledger_mappings(cls, mappings: dict[str, str]) -> dict[str, str]:
+        clean: dict[str, str] = {}
+        seen_sources: set[str] = set()
+        for source, target in mappings.items():
+            source, target = source.strip(), target.strip()
+            if not source or not target:
+                raise ValueError("Ledger mapping names cannot be blank.")
+            if len(source) > 255 or len(target) > 255:
+                raise ValueError("Ledger mapping names cannot exceed 255 characters.")
+            source_key = source.casefold()
+            if source_key in seen_sources:
+                raise ValueError("A source ledger can only be mapped once.")
+            seen_sources.add(source_key)
+            clean[source] = target
+        return clean
+
+
+class ImportPostRequest(ImportLedgerMappings):
     voucher_type: str | None = Field(
         default=None,
         max_length=255,
@@ -173,7 +195,7 @@ class ImportPostRequest(BaseModel):
     vouchers: list[ImportVoucherEdit] | None = Field(default=None, max_length=2000)
 
 
-class ImportPreviewRequest(BaseModel):
+class ImportPreviewRequest(ImportLedgerMappings):
     voucher_type: str | None = Field(default=None, max_length=255)
     check_tally: bool = False
     target_company_id: uuid.UUID | None = None

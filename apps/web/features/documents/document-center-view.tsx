@@ -764,6 +764,7 @@ function ImportPreviewPanel({
   const [invoiceVoucherType, setInvoiceVoucherType] = useState(defaultPdfVoucherType ?? "");
   const [templateId, setTemplateId] = useState("");
   const [voucherEdits, setVoucherEdits] = useState<Record<number, ImportVoucherEdit>>({});
+  const [ledgerMappings, setLedgerMappings] = useState<Record<string, string>>({});
   const [previewVoucherEdits, setPreviewVoucherEdits] = useState<ImportVoucherEdit[] | undefined>();
   const [editsPending, setEditsPending] = useState(false);
   const [editingVouchers, setEditingVouchers] = useState<Record<number, boolean>>({});
@@ -792,6 +793,7 @@ function ImportPreviewPanel({
     voucherType: canSelectVoucherType ? invoiceVoucherType || undefined : undefined,
     templateId: templateId || undefined,
     vouchers: previewVoucherEdits,
+    ledgerMappings,
     enabled: !ocrImport || document.ocr_ready,
   });
   const post = usePostDocumentImport(companyId, document.id);
@@ -838,6 +840,7 @@ function ImportPreviewPanel({
 
   useEffect(() => {
     setVoucherEdits({});
+    setLedgerMappings({});
     setPreviewVoucherEdits(undefined);
     setEditsPending(false);
     setEditingVouchers({});
@@ -847,9 +850,23 @@ function ImportPreviewPanel({
   function selectTemplate(nextTemplateId: string) {
     setTemplateId(nextTemplateId);
     setVoucherEdits({});
+    setLedgerMappings({});
     setPreviewVoucherEdits(undefined);
     setEditingVouchers({});
     setCheckTally(false);
+  }
+
+  function mapLedgerToExisting(sourceName: string, targetName: string) {
+    setLedgerMappings((mappings) => {
+      const next = { ...mappings };
+      if (targetName) next[sourceName] = targetName;
+      else delete next[sourceName];
+      return next;
+    });
+    setPreviewVoucherEdits(Object.values(voucherEdits));
+    setEditsPending(false);
+    setEditingVouchers({});
+    setCheckTally(true);
   }
 
   function updateVoucher(voucher: ImportVoucher, update: (current: ImportVoucherEdit) => ImportVoucherEdit) {
@@ -905,6 +922,7 @@ function ImportPreviewPanel({
       );
       setTargetCompanyId(match?.id ?? "");
       setSalesPartyLedger("");
+      setLedgerMappings({});
       setCheckTally(false);
     }
   }, [sourceCompanies, compatibleCompanies, sourceCompanyGstin]);
@@ -1054,6 +1072,7 @@ function ImportPreviewPanel({
                   onChange={(event) => {
                     setTargetCompanyId(event.target.value);
                     setSalesPartyLedger("");
+                    setLedgerMappings({});
                     setCheckTally(false);
                   }}
                 >
@@ -1155,28 +1174,50 @@ function ImportPreviewPanel({
                 <p role="status" className="text-sm text-success">All voucher ledger names were found in Tally.</p>
               ) : null}
               {missingMasters.length ? (
-                <section className="rounded-md border border-warning/40 bg-warning/5 p-3" aria-label="Create missing Tally masters">
-                  <h3 className="text-sm font-medium">Create missing masters in Tally</h3>
-                  <p className="mt-1 text-xs text-muted-foreground">Create each missing ledger or stock item, reviewing its group and unit before saving.</p>
+                <section className="rounded-md border border-warning/40 bg-warning/5 p-3" aria-label="Resolve missing Tally masters">
+                  <h3 className="text-sm font-medium">Resolve missing Tally masters</h3>
+                  <p className="mt-1 text-xs text-muted-foreground">Create missing masters, or map a missing ledger to an existing one to avoid duplicates.</p>
                   <ul className="mt-3 grid gap-2 sm:grid-cols-2">
                     {missingMasters.map((master) => (
                       <li key={`${master.kind}:${master.name}`} className="flex flex-wrap items-center justify-between gap-2 rounded border bg-card p-2 text-sm">
                         <span className="break-all">{master.name}</span>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            setMasterFeedback(null);
-                            if (master.kind === "ledger") setLedgerToCreate(master);
-                            else if (master.kind === "stock-item") setStockItemToCreate(master);
-                            else setUnitToCreate({ name: master.name });
-                          }}
-                        >
-                          Create {master.kind === "ledger" ? "ledger" : master.kind === "stock-item" ? "stock item" : "unit"}
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {master.kind === "ledger" ? (
+                            <select
+                              aria-label={`Map missing ledger ${master.name} to an existing ledger`}
+                              className="h-9 max-w-56 rounded-md border border-input bg-background px-2 text-sm"
+                              value={ledgerMappings[master.name] ?? ""}
+                              disabled={targetLedgers.isPending || targetLedgers.isError || preview.isFetching}
+                              onChange={(event) => {
+                                setMasterFeedback(null);
+                                mapLedgerToExisting(master.name, event.target.value);
+                              }}
+                            >
+                              <option value="">Use existing ledger…</option>
+                              {(targetLedgers.data?.ledgers ?? []).map((ledger) => (
+                                <option key={ledger.id} value={ledger.name}>{ledger.name}</option>
+                              ))}
+                            </select>
+                          ) : null}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setMasterFeedback(null);
+                              if (master.kind === "ledger") setLedgerToCreate(master);
+                              else if (master.kind === "stock-item") setStockItemToCreate(master);
+                              else setUnitToCreate({ name: master.name });
+                            }}
+                          >
+                            Create {master.kind === "ledger" ? "ledger" : master.kind === "stock-item" ? "stock item" : "unit"}
+                          </Button>
+                        </div>
                       </li>
                     ))}
                   </ul>
+                  {targetLedgers.isError ? (
+                    <p role="alert" className="mt-2 text-xs text-destructive">Existing ledgers could not be loaded, so mapping is unavailable. Retry loading Tally choices before mapping.</p>
+                  ) : null}
                 </section>
               ) : null}
               {visibleVouchers?.length ? (
@@ -1668,6 +1709,7 @@ function ImportPreviewPanel({
           voucher_type: canSelectVoucherType && invoiceVoucherType ? invoiceVoucherType : undefined,
           template_id: templateId || undefined,
           vouchers: Object.values(voucherEdits),
+          ledger_mappings: ledgerMappings,
         }, { onSuccess: () => setConfirmPost(false) })}
       />
       {ledgerToCreate ? (

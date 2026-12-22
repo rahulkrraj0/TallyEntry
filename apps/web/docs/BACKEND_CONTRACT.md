@@ -120,6 +120,7 @@ All document paths are company-scoped and require the company to belong to the s
 | DELETE | `/companies/{id}/documents/{document_id}` | Delete a stored file |
 | GET | `/companies/{id}/documents/{document_id}/download` | Download the file as an attachment |
 | GET | `/companies/{id}/documents/{document_id}/import/preview` | Preview parsed XML/Excel/CSV and text-based PDF invoice drafts; optional Tally name validation |
+| POST | `/companies/{id}/documents/{document_id}/import/preview` | Apply reviewed edits and optional `ledger_mappings` (`source ledger` → existing target ledger), then recheck in Tally |
 | POST | `/companies/{id}/documents/{document_id}/import/post` | Post valid imported vouchers to Tally |
 | POST | `/companies/{id}/exports` | Generate a CSV report export |
 | GET | `/companies/{id}/exports` | Export history |
@@ -128,7 +129,7 @@ Text-based PDF tax invoices can be previewed as Sales or Purchase drafts, includ
 
 Uploaded Document Center files (PDFs, invoice images, XML, XLSX, and CSV) and their metadata are automatically deleted after 24 hours. Cleanup runs periodically; a file being actively posted is left for the next cleanup pass. Generated CSV exports are retained. Bank-statement uploads are temporary and deleted after extraction.
 
-The Document Center recognizes the uploaded Vouchrit Excel templates for Journal, Sales, Purchase, Credit Note, and Debit Note vouchers, including itemized and non-itemized layouts. Multi-row invoices are grouped by voucher number, date, and party. Itemized stock rows require matching stock items in Tally. Default Sales/Purchase/return and tax ledgers are selected from exact common ledger names in the company; if no candidate exists, preview marks the voucher invalid rather than guessing. Purchase invoice numbers are sent as supplier references while Tally auto-numbers the purchase voucher. GST amounts are posted to the matching tax ledgers; GSTIN, place of supply, original invoice details, HSN/GST rates, and additional stock descriptions are shown for review but do not modify Tally party or stock-item master settings.
+The Document Center recognizes the uploaded Vouchrit Excel templates for Journal, Sales, Purchase, Credit Note, and Debit Note vouchers, including itemized and non-itemized layouts. Multi-row invoices are grouped by voucher number, date, and party. Itemized stock rows require matching stock items in Tally. Default Sales/Purchase/return and tax ledgers are selected from exact common ledger names in the company; if no candidate exists, preview marks the voucher invalid rather than guessing. Users can map missing ledger names or default ledger candidates to existing Tally ledgers during preview; mappings are revalidated against Tally during preview and posting. Purchase invoice numbers are sent as supplier references while Tally auto-numbers the purchase voucher. GST amounts are posted to the matching tax ledgers; GSTIN, place of supply, original invoice details, HSN/GST rates, and additional stock descriptions are shown for review but do not modify Tally party or stock-item master settings.
 
 The two uploaded Vouchrit bank-statement Excel layouts (Date/Narration/Withdrawals/Deposits/Balance and Date/Narration/Amount/Debit-Credit/Balance) are accepted through Bank Statements, separately from voucher imports.
 

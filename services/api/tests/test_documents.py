@@ -2134,6 +2134,76 @@ def test_preview_can_check_ledgers_and_types_against_tally(server, api, ws_url, 
     assert api.post(f"{base}/exports", json={"report": "trial-balance"}).status_code == 503
 
 
+def test_ledger_mappings_resolve_direct_and_default_allocation_ledgers():
+    from app.domains.documents import parsers, service
+
+    draft = parsers.Draft(
+        index=1,
+        voucher_type="Purchase",
+        date=TODAY,
+        reference="P-1",
+        narration="Purchase invoice",
+        party="New Supplier",
+        lines=[
+            parsers.Line("New Supplier", Decimal("100"), False, is_party=True),
+            parsers.Line(
+                "Purchase Account",
+                Decimal("100"),
+                True,
+                ledger_candidates=("Purchase Account", "Purchases"),
+                is_inventory_accounting=True,
+            ),
+        ],
+        inventory=[
+            parsers.InventoryLine(
+                "Widget", Decimal("1"), "Nos", Decimal("100"), Decimal("100"), "in",
+                accounting_ledger_candidates=("Purchase Account", "Purchases"),
+            )
+        ],
+    )
+
+    service._apply_ledger_mappings(
+        [draft],
+        {"New Supplier": "Existing Supplier", "Purchases": "Existing Purchases"},
+    )
+    service._check_against_tally(
+        draft,
+        {"existing supplier": "Existing Supplier", "existing purchases": "Existing Purchases"},
+        {"purchase": "Purchase"},
+        {"widget": "Widget"},
+        {"nos": "Nos"},
+    )
+
+    assert draft.party == "Existing Supplier"
+    assert draft.lines[0].ledger == "Existing Supplier"
+    assert draft.lines[1].ledger == "Existing Purchases" and draft.lines[1].ledger_candidates is None
+    assert draft.inventory[0].accounting_ledger == "Existing Purchases"
+    assert draft.inventory[0].accounting_ledger_candidates is None
+    assert draft.errors == []
+
+
+def test_import_preview_and_post_map_a_missing_ledger_to_an_existing_one(server, api, ws_url, org_id):
+    ctx = ctx_for(server, api, ws_url, org_id, masters=MASTERS)
+    doc = upload(ctx, "mapped.xml", tally_xml(xml_voucher("M-1", dr="New Expense Ledger"))).json()
+    mappings = {"New Expense Ledger": "Sales Account"}
+    preview, _ = ctx.call(
+        "POST",
+        f"/documents/{doc['id']}/import/preview",
+        json={"check_tally": True, "ledger_mappings": mappings},
+    )
+
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["valid_count"] == 1
+    assert preview.json()["vouchers"][0]["errors"] == []
+    assert preview.json()["vouchers"][0]["lines"][0]["ledger"] == "Sales Account"
+
+    posted, bridge = ctx.call("POST", f"/documents/{doc['id']}/import/post", json={"ledger_mappings": mappings})
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["succeeded"] == 1
+    voucher = jobs_of(bridge)[0]["voucher"]
+    assert voucher["lines"][0]["ledger"] == "Sales Account"
+
+
 # ------------------------------------------------------------------ posting
 
 def jobs_of(bridge):
