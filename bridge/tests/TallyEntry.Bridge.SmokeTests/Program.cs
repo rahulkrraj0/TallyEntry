@@ -1167,16 +1167,42 @@ await T("Voucher detail prefers ALL* entries over duplicate legacy aliases", asy
           <LEDGERENTRIES.LIST><LEDGERNAME>Output IGST</LEDGERNAME><AMOUNT>427.50</AMOUNT></LEDGERENTRIES.LIST>
           <LEDGERENTRIES.LIST><LEDGERNAME>Round Off</LEDGERNAME><AMOUNT>0.50</AMOUNT></LEDGERENTRIES.LIST>
           <ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>Girlsvest V03</STOCKITEMNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
-            <BILLEDQTY>190 Pcs</BILLEDQTY><RATE>45/Pcs</RATE><AMOUNT>8550.00</AMOUNT></ALLINVENTORYENTRIES.LIST>
+            <BILLEDQTY>190 Pcs</BILLEDQTY><RATE>45/Pcs</RATE><AMOUNT>8550.00</AMOUNT>
+            <ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>Sales Account</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <AMOUNT>8550.00</AMOUNT></ACCOUNTINGALLOCATIONS.LIST>
+          </ALLINVENTORYENTRIES.LIST>
           <INVENTORYENTRIES.LIST><STOCKITEMNAME>Girlsvest V03</STOCKITEMNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
             <BILLEDQTY>190 Pcs</BILLEDQTY><RATE>45/Pcs</RATE><AMOUNT>8550.00</AMOUNT></INVENTORYENTRIES.LIST>
         </VOUCHER></COLLECTION></DATA></BODY></ENVELOPE>
         """;
     var voucher = TallyResponseParser.ParseVoucherDetails(response).Single();
-    Eq(voucher.Entries.Count, 4, "entries should not be duplicated across aliases");
+    Eq(voucher.Entries.Count, 3, "entries should not be duplicated or repeat the inventory accounting allocation");
+    Is(voucher.Entries.All(entry => entry.Ledger != "Sales Account"), "inventory accounting ledger should remain on the stock line");
     Eq(voucher.Amount, 8978m, "debit total should match the invoice");
     Eq(voucher.Inventory.Count, 1, "inventory line should not be duplicated across aliases");
     Eq(voucher.Inventory.Single().Quantity, 190m, "inventory quantity");
+    Eq(voucher.Inventory.Single().AccountingLedger, "Sales Account", "inventory accounting ledger");
+    await Task.CompletedTask;
+});
+await T("Voucher detail separates inventory allocations from the remaining ledger amount", async () =>
+{
+    const string response = """
+        <ENVELOPE><BODY><DATA><COLLECTION><VOUCHER>
+          <GUID>inventory-allocation</GUID><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+          <VOUCHERNUMBER>S-70</VOUCHERNUMBER><DATE>20261021</DATE><AMOUNT>500.00</AMOUNT>
+          <ALLLEDGERENTRIES.LIST><LEDGERNAME>Cash</LEDGERNAME><AMOUNT>-500.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST><LEDGERNAME>Sales Account</LEDGERNAME><AMOUNT>500.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+          <ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>Bra Cam</STOCKITEMNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+            <BILLEDQTY>1 doz</BILLEDQTY><RATE>400/doz</RATE><AMOUNT>400.00</AMOUNT>
+            <ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>Sales Account</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+              <AMOUNT>400.00</AMOUNT></ACCOUNTINGALLOCATIONS.LIST>
+          </ALLINVENTORYENTRIES.LIST>
+        </VOUCHER></COLLECTION></DATA></BODY></ENVELOPE>
+        """;
+    var voucher = TallyResponseParser.ParseVoucherDetails(response).Single();
+    Eq(voucher.Entries.Single(entry => entry.Ledger == "Sales Account").Amount, 100m, "unallocated sales ledger remainder");
+    Eq(voucher.Inventory.Single().Amount, 400m, "allocated inventory value");
+    Eq(voucher.Inventory.Single().AccountingLedger, "Sales Account", "allocated ledger mapping");
     await Task.CompletedTask;
 });
 await T("Vouchers: filter by type / ledger / stock item / guid / period, ordered, paged, and lines dropped unless asked for", async () => {

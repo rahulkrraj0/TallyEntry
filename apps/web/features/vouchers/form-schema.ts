@@ -22,6 +22,7 @@ const inventoryLineSchema = z.object({
   stock_item: z.string().trim().min(1, "Enter a stock item"),
   godown: z.string().trim().optional(),
   batch_name: z.string().trim().optional(),
+  accounting_ledger: z.string().trim().optional(),
   quantity: z.string().trim().min(1, "Enter a quantity").refine((v) => AMOUNT.test(v) && Number(v) > 0, "Enter a valid positive quantity"),
   unit: z.string().trim().optional(),
   rate: z.string().trim().min(1, "Enter a rate").refine((v) => AMOUNT.test(v), "Enter a valid rate"),
@@ -49,6 +50,13 @@ export const voucherFormSchema = z
         const n = Number(line.amount);
         if (!Number.isFinite(n) || n <= 0) return false;
         if (line.is_debit) dr += n;
+        else cr += n;
+      }
+      for (const line of v.inventory) {
+        if (!line.accounting_ledger?.trim()) continue;
+        const n = Number(line.amount);
+        if (!Number.isFinite(n) || n <= 0) return false;
+        if (line.direction === "in") dr += n;
         else cr += n;
       }
       return Math.abs(dr - cr) < 0.0001;
@@ -81,6 +89,17 @@ function normalizeAmount(value: string): string {
 
 export function createBody(values: VoucherFormValues): Record<string, unknown> {
   const isPurchase = values.voucher_type.toLowerCase().startsWith("purchase");
+  const inventory = values.inventory.map((line) => ({
+    stock_item: line.stock_item.trim(),
+    godown: line.godown?.trim() || "",
+    batch_name: line.batch_name?.trim() || "",
+    quantity: normalizeAmount(line.quantity),
+    unit: line.unit?.trim() || "",
+    rate: normalizeAmount(line.rate),
+    amount: normalizeAmount(line.amount),
+    direction: line.direction,
+    ...(line.accounting_ledger?.trim() ? { accounting_ledger: line.accounting_ledger.trim() } : {}),
+  }));
   return {
     voucher_type: values.voucher_type,
     date: values.date,
@@ -99,21 +118,12 @@ export function createBody(values: VoucherFormValues): Record<string, unknown> {
       ...(line.is_party !== undefined ? { is_party: line.is_party } : {}),
       ...(line.bill_ref ? { bill_ref: line.bill_ref.trim() } : {}),
       bill_allocations: line.bill_allocations.map((allocation) => ({
-          name: allocation.name.trim(),
-          bill_type: allocation.bill_type.trim(),
-          amount: normalizeAmount(allocation.amount),
-        })),
+        name: allocation.name.trim(),
+        bill_type: allocation.bill_type.trim(),
+        amount: normalizeAmount(allocation.amount),
+      })),
     })),
-    inventory: values.inventory.map((line) => ({
-      stock_item: line.stock_item.trim(),
-      godown: line.godown?.trim() || "",
-      batch_name: line.batch_name?.trim() || "",
-      quantity: normalizeAmount(line.quantity),
-      unit: line.unit?.trim() || "",
-      rate: normalizeAmount(line.rate),
-      amount: normalizeAmount(line.amount),
-      direction: line.direction,
-    })),
+    inventory,
   };
 }
 

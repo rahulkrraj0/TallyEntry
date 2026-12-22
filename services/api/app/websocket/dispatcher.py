@@ -569,6 +569,7 @@ class ConnectorAdapter:
                     "stock_item": str(i["stock_item"]),
                     "godown": str(i.get("godown") or ""),
                     "batch_name": str(i.get("batch_name") or ""),
+                    "accounting_ledger": str(i.get("accounting_ledger") or ""),
                     "quantity": str(i["quantity"]),
                     "unit": str(i.get("unit") or ""),
                     "rate": str(i.get("rate", "0")),

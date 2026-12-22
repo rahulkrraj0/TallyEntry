@@ -87,3 +87,44 @@ describe("purchase voucher references", () => {
     }]);
   });
 });
+
+describe("inventory accounting allocations", () => {
+  const sales = {
+    ...base,
+    voucher_type: "Sales",
+    lines: [
+      { ledger: "Cash", amount: "500.00", is_debit: true, is_party: false, bill_ref: "" },
+      { ledger: "Sales Acc", amount: "100.00", is_debit: false, is_party: false, bill_ref: "" },
+    ],
+    inventory: [{
+      stock_item: "Bra Cam",
+      godown: "Main Location",
+      batch_name: "",
+      accounting_ledger: "Sales Acc",
+      quantity: "1",
+      unit: "doz",
+      rate: "400",
+      amount: "400.00",
+      direction: "out" as const,
+    }],
+  };
+
+  it("includes a mapped stock line in the balance and preserves its ledger mapping", () => {
+    const values = voucherFormSchema.parse(sales);
+    const body = createBody(values) as {
+      lines: Array<{ ledger: string; amount: string; is_debit: boolean }>;
+      inventory: Array<{ accounting_ledger?: string }>;
+    };
+
+    assert.equal(body.lines.length, 2);
+    assert.equal(body.inventory[0]?.accounting_ledger, "Sales Acc");
+  });
+
+  it("does not count an inventory amount without an accounting ledger", () => {
+    const result = voucherFormSchema.safeParse({
+      ...sales,
+      inventory: [{ ...sales.inventory[0], accounting_ledger: "" }],
+    });
+    assert.equal(result.success, false);
+  });
+});

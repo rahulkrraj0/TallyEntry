@@ -662,6 +662,7 @@ public sealed class WebSocketCloudTransport : ICloudTransport, IJobSignal, IDisp
                 ["inventory"] = new JsonArray(v.Inventory.Select(i => (JsonNode)new JsonObject
                 {
                     ["stock_item"] = i.StockItem, ["godown"] = i.Godown, ["batch_name"] = i.BatchName,
+                    ["accounting_ledger"] = i.AccountingLedger,
                     ["quantity"] = Num(i.Quantity), ["unit"] = i.Unit,
                     ["rate"] = Num(i.Rate), ["amount"] = Num(i.Amount), ["is_inward"] = i.IsInward
                 }).ToArray())

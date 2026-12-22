@@ -17,7 +17,7 @@ public sealed record VoucherEntry(string Ledger, decimal Amount, bool IsDebit, b
 public sealed record VoucherBillAllocation(string Name, string BillType, decimal Amount);
 /// <summary>Read model of one stock line. Quantity is positive; IsInward is true for stock coming in (purchases, receipts).</summary>
 public sealed record InventoryEntry(string StockItem, string Godown, decimal Quantity, string Unit, decimal Rate, decimal Amount, bool IsInward,
-                                    string BatchName = "");
+                                    string BatchName = "", string AccountingLedger = "");
 public sealed record VoucherInventoryLine(string StockItem, string Godown, decimal Quantity, string Unit, decimal Rate, decimal Amount, bool IsInward,
                                           string BatchName = "", string? AccountingLedger = null);
 public sealed record VoucherDetail(string Guid, string MasterId, string VoucherType, string Number, string Date, string Reference, string Party,

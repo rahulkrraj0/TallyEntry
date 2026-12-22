@@ -196,12 +196,17 @@ def test_voucher_filters_period_paging_search_and_entries(server, api, ws_url, o
 
 
 def test_get_one_voucher_with_lines_and_404(server, api, ws_url, org_id):
-    ctx = Ctx(server, api, ws_url, org_id, vouchers=BOOK)
-    r, bridge = ctx.call("GET", "/vouchers/g-005")
+    inventory_line = {**stock("Widget", "5", "1", "5", False), "accounting_ledger": "Sales Account"}
+    ctx = Ctx(server, api, ws_url, org_id, vouchers=[
+        voucher("g-edit", "Sales", "S-1", D(1), [entry("Cash", "10.00", True), entry("Sales Account", "5.00", False)],
+                inventory=[inventory_line])
+    ])
+    r, bridge = ctx.call("GET", "/vouchers/g-edit")
     assert r.status_code == 200, r.text
-    assert r.json()["number"] == "J-1" and len(r.json()["entries"]) == 2 and r.json()["inventory"][0]["stock_item"] == "Widget"
+    assert r.json()["number"] == "S-1" and len(r.json()["entries"]) == 2 and r.json()["inventory"][0]["stock_item"] == "Widget"
+    assert r.json()["inventory"][0]["accounting_ledger"] == "Sales Account"
     q = bridge.queries("vouchers")[0]
-    assert q["guid"] == "g-005" and q["include_entries"] is True and q["from"] == "2000-01-01"
+    assert q["guid"] == "g-edit" and q["include_entries"] is True and q["from"] == "2000-01-01"
     assert ctx.call("GET", "/vouchers/does-not-exist")[0].status_code == 404
 
 
@@ -266,6 +271,43 @@ def test_create_voucher_validation_and_family_rules(server, api, ws_url, org_id)
     assert wrong.status_code == 422 and "not a Sales voucher type" in wrong.json()["detail"]
     custom, bridge = ctx.call("POST", "/sales", json={"date": D(0), "voucher_type": "tax invoice", "lines": ok})
     assert custom.status_code == 200 and [c for c in bridge.commands if c["type"] == "job"][0]["job"]["voucher"]["voucher_type"] == "tax invoice"
+    mapped, bridge = ctx.call("POST", "/sales", json={
+        "date": D(0),
+        "lines": [
+            line("Cash", "500.00", True),
+            line("Sales Acc", "100.00", False),
+        ],
+        "inventory": [{
+            "stock_item": "Bra Cam",
+            "quantity": "1",
+            "unit": "doz",
+            "rate": "400",
+            "amount": "400",
+            "direction": "out",
+            "accounting_ledger": "Sales Acc",
+        }],
+    })
+    assert mapped.status_code == 200, mapped.text
+    mapped_voucher = [c for c in bridge.commands if c["type"] == "job"][0]["job"]["voucher"]
+    assert mapped_voucher["lines"][-1]["is_inventory_accounting"] is True
+    assert mapped_voucher["inventory"][0]["accounting_ledger"] == "Sales Acc"
+    mismatched_allocation = ctx.call("POST", "/sales", json={
+        "date": D(0),
+        "lines": [
+            line("Cash", "500.00", True),
+            line("Sales Acc", "100.00", False),
+        ],
+        "inventory": [{
+            "stock_item": "Bra Cam",
+            "quantity": "1",
+            "unit": "doz",
+            "rate": "399",
+            "amount": "399",
+            "direction": "out",
+            "accounting_ledger": "Sales Acc",
+        }],
+    })[0]
+    assert mismatched_allocation.status_code == 422
     assert ctx.call("POST", "/vouchers", json={"date": D(0), "lines": ok})[0].status_code == 422                                          # untyped needs a type
     generic, bridge = ctx.call("POST", "/vouchers", json={"date": D(0), "voucher_type": "Journal", "reference": "J-REF-1", "lines": ok})
     assert generic.status_code == 200 and [c for c in bridge.commands if c["type"] == "job"][0]["job"]["voucher"]["reference"] == "J-REF-1"

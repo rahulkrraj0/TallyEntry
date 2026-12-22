@@ -27,7 +27,7 @@ const CREATE_STOCK_ITEM_OPTION = "__create_stock_item__";
 const CREATE_BATCH_OPTION = "__create_batch__";
 
 const EMPTY_LINE = { ledger: "", amount: "", is_debit: true, is_party: false, bill_ref: "", bill_allocations: [] };
-const EMPTY_INVENTORY_LINE = { stock_item: "", godown: "", batch_name: "", quantity: "", unit: "", rate: "", amount: "", direction: "out" as const };
+const EMPTY_INVENTORY_LINE = { stock_item: "", godown: "", batch_name: "", accounting_ledger: "", quantity: "", unit: "", rate: "", amount: "", direction: "out" as const };
 const EMPTY: VoucherFormValues = {
   voucher_type: "",
   date: today(),
@@ -194,6 +194,7 @@ export function VoucherFormDialog({
           stock_item: line.stock_item,
           godown: line.godown,
           batch_name: line.batch_name,
+          accounting_ledger: line.accounting_ledger,
           quantity: line.quantity,
           unit: line.unit,
           rate: line.rate,
@@ -210,8 +211,12 @@ export function VoucherFormDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, voucher]);
 
-  const drTotal = lines.reduce((s, l) => s + (l.is_debit ? Number(l.amount) || 0 : 0), 0);
-  const crTotal = lines.reduce((s, l) => s + (!l.is_debit ? Number(l.amount) || 0 : 0), 0);
+  const inventoryDrTotal = inventory.reduce((sum, line) =>
+    sum + (line.accounting_ledger?.trim() && line.direction === "in" ? Number(line.amount) || 0 : 0), 0);
+  const inventoryCrTotal = inventory.reduce((sum, line) =>
+    sum + (line.accounting_ledger?.trim() && line.direction === "out" ? Number(line.amount) || 0 : 0), 0);
+  const drTotal = lines.reduce((s, l) => s + (l.is_debit ? Number(l.amount) || 0 : 0), 0) + inventoryDrTotal;
+  const crTotal = lines.reduce((s, l) => s + (!l.is_debit ? Number(l.amount) || 0 : 0), 0) + inventoryCrTotal;
   const balanced = Math.abs(drTotal - crTotal) < 0.0001;
 
   function recalculateInventoryAmount(index: number, field: "quantity" | "rate", value: string) {
@@ -510,6 +515,16 @@ export function VoucherFormDialog({
                 <div>
                   <Input placeholder="Amount (auto)" inputMode="decimal" {...register(`inventory.${index}.amount`)} />
                   <p className="mt-1 text-xs text-muted-foreground">Auto-calculated from quantity × rate</p>
+                </div>
+                <div className="sm:col-span-3">
+                  <Input
+                    placeholder="Accounting ledger (optional)"
+                    list="v-ledger-list"
+                    {...register(`inventory.${index}.accounting_ledger`)}
+                  />
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Maps this stock value to a ledger and includes it in the voucher balance.
+                  </p>
                 </div>
                 <div className="sm:col-span-2 sm:flex sm:justify-end">
                   <Button type="button" variant="ghost" size="sm" onClick={() => inventoryFields.remove(index)}>

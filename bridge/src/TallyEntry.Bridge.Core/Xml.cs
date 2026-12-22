@@ -741,6 +741,23 @@ public static class TallyResponseParser
             var ledgerEntries = e.Elements().Where(x => x.Name.LocalName == "ALLLEDGERENTRIES.LIST").ToList();
             if (ledgerEntries.Count == 0)
                 ledgerEntries = e.Elements().Where(x => x.Name.LocalName == "LEDGERENTRIES.LIST").ToList();
+            var inventoryEntries = e.Elements().Where(x => x.Name.LocalName == "ALLINVENTORYENTRIES.LIST").ToList();
+            if (inventoryEntries.Count == 0)
+                inventoryEntries = e.Elements().Where(x => x.Name.LocalName == "INVENTORYENTRIES.LIST").ToList();
+            var inventoryAccountingTotals = new Dictionary<(string Ledger, bool IsDebit), decimal>();
+            foreach (var inventoryEntry in inventoryEntries)
+            {
+                foreach (var allocation in inventoryEntry.Elements().Where(x => x.Name.LocalName == "ACCOUNTINGALLOCATIONS.LIST"))
+                {
+                    var ledger = allocation.Element("LEDGERNAME")?.Value.Trim() ?? "";
+                    var allocationAmount = Dec(allocation.Element("AMOUNT")?.Value);
+                    if (ledger.Length == 0 || allocationAmount == 0m) continue;
+                    var deemed = allocation.Element("ISDEEMEDPOSITIVE")?.Value;
+                    var isDebit = allocationAmount < 0m || (!string.IsNullOrWhiteSpace(deemed) && Yes(deemed));
+                    var key = (ledger.ToUpperInvariant(), isDebit);
+                    inventoryAccountingTotals[key] = inventoryAccountingTotals.GetValueOrDefault(key) + Math.Abs(allocationAmount);
+                }
+            }
             foreach (var l in ledgerEntries)
             {
                 var amount = Dec(l.Element("AMOUNT")?.Value);
@@ -761,10 +778,32 @@ public static class TallyResponseParser
                     allocations.Count > 0,
                     allocations));
             }
+            if (inventoryAccountingTotals.Count > 0)
+            {
+                var adjustedEntries = new List<VoucherEntry>();
+                foreach (var group in entries.GroupBy(entry => (entry.Ledger.Trim().ToUpperInvariant(), entry.IsDebit)))
+                {
+                    var allocationKey = (group.Key.Item1, group.Key.IsDebit);
+                    var allocationAmount = inventoryAccountingTotals.GetValueOrDefault(allocationKey);
+                    var groupEntries = group.ToList();
+                    if (allocationAmount <= 0m || groupEntries.Sum(entry => entry.Amount) < allocationAmount)
+                    {
+                        adjustedEntries.AddRange(groupEntries);
+                        continue;
+                    }
+
+                    foreach (var entry in groupEntries)
+                    {
+                        var removed = Math.Min(entry.Amount, allocationAmount);
+                        allocationAmount -= removed;
+                        var remaining = entry.Amount - removed;
+                        if (remaining > 0m)
+                            adjustedEntries.Add(entry with { Amount = remaining });
+                    }
+                }
+                entries = adjustedEntries;
+            }
             var stock = new List<InventoryEntry>();
-            var inventoryEntries = e.Elements().Where(x => x.Name.LocalName == "ALLINVENTORYENTRIES.LIST").ToList();
-            if (inventoryEntries.Count == 0)
-                inventoryEntries = e.Elements().Where(x => x.Name.LocalName == "INVENTORYENTRIES.LIST").ToList();
             foreach (var i in inventoryEntries)
             {
                 var name = i.Element("STOCKITEMNAME")?.Value.Trim() ?? "";
@@ -775,6 +814,9 @@ public static class TallyResponseParser
                 var rate = Dec(Regex.Match(rateRaw, @"^\s*-?[\d.,]+").Value);
                 var deemed = i.Element("ISDEEMEDPOSITIVE")?.Value;
                 var inward = string.IsNullOrWhiteSpace(deemed) ? amount < 0 : Yes(deemed);
+                var accountingLedger = i.Elements()
+                    .FirstOrDefault(x => x.Name.LocalName == "ACCOUNTINGALLOCATIONS.LIST")?
+                    .Element("LEDGERNAME")?.Value.Trim() ?? "";
                 var batches = i.Elements().Where(x => x.Name.LocalName == "BATCHALLOCATIONS.LIST").ToList();
                 var detailedBatches = batches.Where(batch =>
                     batch.Element("BATCHNAME") != null || batch.Element("BILLEDQTY") != null || batch.Element("AMOUNT") != null).ToList();
@@ -792,13 +834,15 @@ public static class TallyResponseParser
                             Math.Abs(rate),
                             Math.Abs(batchAmount == 0 ? amount : batchAmount),
                             inward,
-                            batch.Element("BATCHNAME")?.Value.Trim() ?? ""));
+                            batch.Element("BATCHNAME")?.Value.Trim() ?? "",
+                            accountingLedger));
                     }
                 }
                 else
                 {
                     var godown = i.Descendants("GODOWNNAME").FirstOrDefault()?.Value.Trim() ?? "";
-                    stock.Add(new InventoryEntry(name, godown, Math.Abs(qty), unit, Math.Abs(rate), Math.Abs(amount), inward));
+                    stock.Add(new InventoryEntry(name, godown, Math.Abs(qty), unit, Math.Abs(rate), Math.Abs(amount), inward,
+                        AccountingLedger: accountingLedger));
                 }
             }
             var totalText = F(e, "AMOUNT");

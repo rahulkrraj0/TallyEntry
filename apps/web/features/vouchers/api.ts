@@ -20,7 +20,7 @@ const entrySchema = z.object({
   })).default([]),
 });
 const inventoryLineSchema = z.object({
-  stock_item: z.string(), godown: z.string(), batch_name: z.string().default(""), quantity: z.string(), unit: z.string(),
+  stock_item: z.string(), godown: z.string(), batch_name: z.string().default(""), accounting_ledger: z.string().default(""), quantity: z.string(), unit: z.string(),
   rate: z.string(), amount: z.string(), direction: z.enum(["in", "out"]),
 });
 const stockMovementSchema = z.object({

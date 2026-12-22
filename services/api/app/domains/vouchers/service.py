@@ -76,6 +76,7 @@ def to_summary(v: dict[str, Any], *, detail: bool) -> s.VoucherSummary | s.Vouch
         inventory=[
             s.InventoryLineOut(
                 stock_item=i["stock_item"], godown=i["godown"], batch_name=i.get("batch_name", ""),
+                accounting_ledger=i.get("accounting_ledger", "") or "",
                 quantity=Decimal(i["quantity"]), unit=i["unit"],
                 rate=Decimal(i["rate"]), amount=Decimal(i["amount"]), direction="in" if i["is_inward"] else "out",
             )
@@ -136,6 +137,23 @@ async def get_voucher(ctx: CompanyContext, guid: str) -> s.VoucherDetailOut:
     return to_summary(page["vouchers"][0], detail=True)  # type: ignore[return-value]
 
 
+def _voucher_lines(body: s.VoucherCreate) -> list[dict[str, Any]]:
+    lines = [line.model_dump(mode="json") for line in body.lines]
+    lines.extend(
+        {
+            "ledger": line.accounting_ledger,
+            "amount": format(line.amount, "f"),
+            "is_debit": line.direction == "in",
+            "is_party": False,
+            "is_inventory_accounting": True,
+            "bill_allocations": [],
+        }
+        for line in body.inventory or []
+        if line.accounting_ledger
+    )
+    return lines
+
+
 async def create_voucher(ctx: CompanyContext, family: str | None, body: s.VoucherCreate) -> SyncJob:
     voucher_type = body.voucher_type
     if family:
@@ -155,7 +173,7 @@ async def create_voucher(ctx: CompanyContext, family: str | None, body: s.Vouche
         "supplier_reference": body.supplier_reference,
         "narration": body.narration,
         "auto_number": body.auto_number,
-        "lines": [l.model_dump(mode="json") for l in body.lines],
+        "lines": _voucher_lines(body),
         "inventory": [
             {
                 **line.model_dump(mode="json"),
@@ -186,7 +204,7 @@ async def update_voucher(ctx: CompanyContext, guid: str, body: s.VoucherCreate) 
         "supplier_reference": body.supplier_reference,
         "narration": body.narration,
         "auto_number": body.auto_number,
-        "lines": [line.model_dump(mode="json") for line in body.lines],
+        "lines": _voucher_lines(body),
         "inventory": [
             {
                 **line.model_dump(mode="json"),

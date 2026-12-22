@@ -23,6 +23,7 @@ class InventoryLineOut(BaseModel):
     stock_item: str
     godown: str
     batch_name: str = ""
+    accounting_ledger: str = ""
     quantity: Decimal
     unit: str
     rate: Decimal
@@ -55,6 +56,7 @@ class VoucherInventoryLineIn(BaseModel):
     stock_item: str = Field(min_length=1, max_length=255)
     godown: str = Field(default="", max_length=255)
     batch_name: str = Field(default="", max_length=255)
+    accounting_ledger: str | None = Field(default=None, max_length=255)
     quantity: Decimal = Field(gt=0)
     unit: str = Field(default="", max_length=100)
     rate: Decimal = Field(ge=0)
@@ -65,6 +67,12 @@ class VoucherInventoryLineIn(BaseModel):
     @classmethod
     def _trim_text(cls, v: str) -> str:
         return v.strip()
+
+    @field_validator("accounting_ledger")
+    @classmethod
+    def _trim_accounting_ledger(cls, v: str | None) -> str | None:
+        value = v.strip() if v else ""
+        return value or None
 
     @field_validator("quantity", "rate")
     @classmethod
@@ -144,6 +152,12 @@ class VoucherCreate(BaseModel):
             raise ValueError("Turn off Tally auto-numbering to enter your own voucher number")
         debit = sum((l.amount for l in self.lines if l.is_debit), Decimal("0"))
         credit = sum((l.amount for l in self.lines if not l.is_debit), Decimal("0"))
+        for line in self.inventory or []:
+            if line.accounting_ledger:
+                if line.direction == "in":
+                    debit += line.amount
+                else:
+                    credit += line.amount
         if debit != credit:
             raise ValueError(f"Debit {debit} does not equal credit {credit}")
         if sum(1 for l in self.lines if l.is_party) > 1:
