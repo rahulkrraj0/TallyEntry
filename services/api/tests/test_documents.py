@@ -2182,6 +2182,45 @@ def test_ledger_mappings_resolve_direct_and_default_allocation_ledgers():
     assert draft.errors == []
 
 
+def test_inventory_master_mappings_resolve_stock_items_and_units():
+    from app.domains.documents import parsers, service
+
+    draft = parsers.Draft(
+        index=1,
+        voucher_type="Purchase",
+        date=TODAY,
+        reference="P-2",
+        narration="Purchase invoice",
+        lines=[
+            parsers.Line("Purchase Account", Decimal("100"), True),
+            parsers.Line("Existing Supplier", Decimal("100"), False),
+        ],
+        inventory=[
+            parsers.InventoryLine(
+                "Unknown Widget", Decimal("1"), "Pieces", Decimal("100"), Decimal("100"), "in",
+            )
+        ],
+    )
+
+    service._apply_inventory_master_mappings(
+        [draft],
+        {"unknown widget": "Existing Widget"},
+        {"pieces": "Each"},
+    )
+    service._check_against_tally(
+        draft,
+        {"purchase account": "Purchase Account", "existing supplier": "Existing Supplier"},
+        {"purchase": "Purchase"},
+        {"existing widget": "Existing Widget"},
+        {"each": "Each"},
+        {"existing widget": "Each"},
+    )
+
+    assert draft.inventory[0].stock_item == "Existing Widget"
+    assert draft.inventory[0].unit == "Each"
+    assert draft.errors == []
+
+
 def test_import_preview_and_post_map_a_missing_ledger_to_an_existing_one(server, api, ws_url, org_id):
     ctx = ctx_for(server, api, ws_url, org_id, masters=MASTERS)
     doc = upload(ctx, "mapped.xml", tally_xml(xml_voucher("M-1", dr="New Expense Ledger"))).json()
@@ -2202,6 +2241,72 @@ def test_import_preview_and_post_map_a_missing_ledger_to_an_existing_one(server,
     assert posted.json()["succeeded"] == 1
     voucher = jobs_of(bridge)[0]["voucher"]
     assert voucher["lines"][0]["ledger"] == "Sales Account"
+
+
+def test_import_preview_and_post_map_missing_inventory_masters(server, api, ws_url, org_id, monkeypatch):
+    from app.domains.documents import parsers
+
+    def parsed_invoice():
+        return parsers.Parsed(vouchers=[parsers.Draft(
+            index=1,
+            voucher_type="Purchase Invoice",
+            date=TODAY,
+            reference="P-2",
+            narration="Purchase invoice",
+            party="New Supplier",
+            invoice_total=Decimal("100"),
+            lines=[
+                parsers.Line("Purchase Account", Decimal("100"), True, is_inventory_accounting=True),
+                parsers.Line("New Supplier", Decimal("100"), False, is_party=True),
+            ],
+            inventory=[
+                parsers.InventoryLine(
+                    "Unknown Widget", Decimal("1"), "Pieces", Decimal("100"), Decimal("100"), "in",
+                    accounting_ledger="Purchase Account",
+                )
+            ],
+        )])
+
+    monkeypatch.setattr(parsers, "pdf_requires_ocr", lambda _data: False)
+    monkeypatch.setattr(parsers, "parse_invoice_pdf", lambda *_args: parsed_invoice())
+    ctx = ctx_for(server, api, ws_url, org_id, masters={
+        "ledger": [
+            {"name": "Existing Supplier", "parent": "Sundry Creditors"},
+            {"name": "Purchase Account", "parent": "Purchase Accounts"},
+        ],
+        "voucher_type": VTYPES,
+        "stock_item": [{"name": "Existing Widget", "baseunits": "Each"}],
+        "unit": [{"name": "Each"}],
+    })
+    document = upload(ctx, "mapped-inventory.pdf", PDF, kind="invoice").json()
+    mappings = {
+        "ledger_mappings": {"New Supplier": "Existing Supplier"},
+        "voucher_type_mappings": {"Purchase Invoice": "Purchase"},
+        "stock_item_mappings": {"Unknown Widget": "Existing Widget"},
+        "unit_mappings": {"Pieces": "Each"},
+    }
+
+    preview, _ = ctx.call(
+        "POST",
+        f"/documents/{document['id']}/import/preview",
+        json={"check_tally": True, **mappings},
+    )
+
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["valid_count"] == 1
+    assert preview.json()["vouchers"][0]["errors"] == []
+    assert preview.json()["vouchers"][0]["voucher_type"] == "Purchase"
+    assert preview.json()["vouchers"][0]["inventory"][0]["stock_item"] == "Existing Widget"
+    assert preview.json()["vouchers"][0]["inventory"][0]["unit"] == "Each"
+
+    posted, bridge = ctx.call("POST", f"/documents/{document['id']}/import/post", json=mappings)
+
+    assert posted.status_code == 200, posted.text
+    assert posted.json()["succeeded"] == 1
+    voucher = jobs_of(bridge)[0]["voucher"]
+    assert voucher["voucher_type"] == "Purchase"
+    assert voucher["inventory"][0]["stock_item"] == "Existing Widget"
+    assert voucher["inventory"][0]["unit"] == "Each"
 
 
 # ------------------------------------------------------------------ posting

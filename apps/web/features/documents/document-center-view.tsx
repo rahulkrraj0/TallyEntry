@@ -52,6 +52,7 @@ const DOCUMENTS_PAGE_SIZE = 50;
 
 type MissingMaster =
   | { kind: "ledger"; name: string; parentGroup: string }
+  | { kind: "voucher-type"; name: string }
   | { kind: "stock-item"; name: string; unit: string; productCode: string }
   | { kind: "unit"; name: string };
 
@@ -75,6 +76,16 @@ function collectMissingMasters(vouchers: ImportPreview["vouchers"]): MissingMast
   const productCodes = new Map<string, Set<string>>();
   for (const voucher of vouchers) {
     for (const error of voucher.errors) {
+      const voucherType = error.match(/^Voucher type '([^']+)' does not exist in Tally/);
+      const voucherTypeName = voucherType?.[1];
+      if (voucherTypeName) {
+        missing.set(`voucher-type:${voucherTypeName.toLowerCase()}`, {
+          kind: "voucher-type",
+          name: voucherTypeName,
+        });
+        continue;
+      }
+
       const defaultLedger = error.match(/^No default ledger matched (.+?) (?:in Tally|for the stock item accounting allocation)/);
       if (defaultLedger) {
         const choiceText = defaultLedger[1];
@@ -764,7 +775,12 @@ function ImportPreviewPanel({
   const [invoiceVoucherType, setInvoiceVoucherType] = useState(defaultPdfVoucherType ?? "");
   const [templateId, setTemplateId] = useState("");
   const [voucherEdits, setVoucherEdits] = useState<Record<number, ImportVoucherEdit>>({});
-  const [ledgerMappings, setLedgerMappings] = useState<Record<string, string>>({});
+  const [masterMappings, setMasterMappings] = useState<{
+    ledger: Record<string, string>;
+    "voucher-type": Record<string, string>;
+    "stock-item": Record<string, string>;
+    unit: Record<string, string>;
+  }>({ ledger: {}, "voucher-type": {}, "stock-item": {}, unit: {} });
   const [previewVoucherEdits, setPreviewVoucherEdits] = useState<ImportVoucherEdit[] | undefined>();
   const [editsPending, setEditsPending] = useState(false);
   const [editingVouchers, setEditingVouchers] = useState<Record<number, boolean>>({});
@@ -793,16 +809,28 @@ function ImportPreviewPanel({
     voucherType: canSelectVoucherType ? invoiceVoucherType || undefined : undefined,
     templateId: templateId || undefined,
     vouchers: previewVoucherEdits,
-    ledgerMappings,
+    ledgerMappings: masterMappings.ledger,
+    voucherTypeMappings: masterMappings["voucher-type"],
+    stockItemMappings: masterMappings["stock-item"],
+    unitMappings: masterMappings.unit,
     enabled: !ocrImport || document.ocr_ready,
   });
   const post = usePostDocumentImport(companyId, document.id);
   const masterCompanyId = targetCompanyId || companyId;
   const targetLedgers = useLedgers(masterCompanyId);
   const ledgerGroups = useLedgerGroups(masterCompanyId);
+  const voucherTypes = useQuery({
+    queryKey: ["companies", masterCompanyId, "voucher-types"],
+    enabled: Boolean(masterCompanyId) && checkTally,
+    queryFn: ({ signal }) => apiRequest(
+      `/companies/${masterCompanyId}/voucher-types?limit=1000`,
+      z.object({ items: z.array(z.object({ name: z.string() })) }),
+      { signal },
+    ),
+  });
   const stockItems = useQuery({
     queryKey: ["companies", masterCompanyId, "stock-items"],
-    enabled: Boolean(masterCompanyId) && isEditingAnyVoucher,
+    enabled: Boolean(masterCompanyId) && (isEditingAnyVoucher || checkTally),
     queryFn: ({ signal }) => apiRequest(
       `/companies/${masterCompanyId}/stock-items?limit=1000`,
       z.object({ items: z.array(z.object({ name: z.string(), unit: z.string().optional() })) }),
@@ -811,7 +839,7 @@ function ImportPreviewPanel({
   });
   const units = useQuery({
     queryKey: ["companies", masterCompanyId, "units"],
-    enabled: Boolean(masterCompanyId) && isEditingAnyVoucher,
+    enabled: Boolean(masterCompanyId) && (isEditingAnyVoucher || checkTally),
     queryFn: ({ signal }) => apiRequest(
       `/companies/${masterCompanyId}/units?limit=1000`,
       z.object({ items: z.array(z.object({ name: z.string(), original_name: z.string().optional() })) }),
@@ -830,17 +858,32 @@ function ImportPreviewPanel({
   const data = preview.data;
   const visibleVouchers = data?.vouchers.map((base) => {
     const edit = voucherEdits[base.index];
-    return edit ? { ...base, ...edit, errors: base.errors, total: base.total, posting: base.posting } : base;
+    const voucher = edit ? { ...base, ...edit, errors: base.errors, total: base.total, posting: base.posting } : base;
+    const mapName = (mappings: Record<string, string>, name: string) =>
+      Object.entries(mappings).find(([source]) => source.toLowerCase() === name.toLowerCase())?.[1] ?? name;
+    return {
+      ...voucher,
+      voucher_type: mapName(masterMappings["voucher-type"], voucher.voucher_type),
+      party: mapName(masterMappings.ledger, voucher.party),
+      lines: voucher.lines.map((line) => ({
+        ...line,
+        ledger: mapName(masterMappings.ledger, line.ledger),
+      })),
+      inventory: voucher.inventory.map((item) => ({
+        ...item,
+        stock_item: mapName(masterMappings["stock-item"], item.stock_item),
+        unit: mapName(masterMappings.unit, item.unit),
+      })),
+    };
   });
   const sourceCompanies = data?.source_companies ?? [];
   const selectedSource = sourceCompanies.find((source) => source.gstin === sourceCompanyGstin);
   const selectedTarget = compatibleCompanies.find((company) => company.id === (targetCompanyId || companyId));
   const missingMasters = data?.checked_against_tally ? collectMissingMasters(visibleVouchers ?? []) : [];
-  const missingLedgers = missingMasters.filter((master) => master.kind === "ledger");
 
   useEffect(() => {
     setVoucherEdits({});
-    setLedgerMappings({});
+    setMasterMappings({ ledger: {}, "voucher-type": {}, "stock-item": {}, unit: {} });
     setPreviewVoucherEdits(undefined);
     setEditsPending(false);
     setEditingVouchers({});
@@ -850,18 +893,18 @@ function ImportPreviewPanel({
   function selectTemplate(nextTemplateId: string) {
     setTemplateId(nextTemplateId);
     setVoucherEdits({});
-    setLedgerMappings({});
+    setMasterMappings({ ledger: {}, "voucher-type": {}, "stock-item": {}, unit: {} });
     setPreviewVoucherEdits(undefined);
     setEditingVouchers({});
     setCheckTally(false);
   }
 
-  function mapLedgerToExisting(sourceName: string, targetName: string) {
-    setLedgerMappings((mappings) => {
-      const next = { ...mappings };
-      if (targetName) next[sourceName] = targetName;
-      else delete next[sourceName];
-      return next;
+  function mapMasterToExisting(kind: MissingMaster["kind"], sourceName: string, targetName: string) {
+    setMasterMappings((mappings) => {
+      const byKind = { ...mappings[kind] };
+      if (targetName) byKind[sourceName] = targetName;
+      else delete byKind[sourceName];
+      return { ...mappings, [kind]: byKind };
     });
     setPreviewVoucherEdits(Object.values(voucherEdits));
     setEditsPending(false);
@@ -922,7 +965,7 @@ function ImportPreviewPanel({
       );
       setTargetCompanyId(match?.id ?? "");
       setSalesPartyLedger("");
-      setLedgerMappings({});
+      setMasterMappings({ ledger: {}, "voucher-type": {}, "stock-item": {}, unit: {} });
       setCheckTally(false);
     }
   }, [sourceCompanies, compatibleCompanies, sourceCompanyGstin]);
@@ -1072,7 +1115,7 @@ function ImportPreviewPanel({
                   onChange={(event) => {
                     setTargetCompanyId(event.target.value);
                     setSalesPartyLedger("");
-                    setLedgerMappings({});
+                    setMasterMappings({ ledger: {}, "voucher-type": {}, "stock-item": {}, unit: {} });
                     setCheckTally(false);
                   }}
                 >
@@ -1151,16 +1194,17 @@ function ImportPreviewPanel({
                 {data.checked_against_tally ? <Badge variant="primary">Checked against Tally</Badge> : null}
               </div>
               {data.warnings.map((warning) => <p key={warning} className="text-sm text-warning">{warning}</p>)}
-              {isEditingAnyVoucher && (targetLedgers.isError || stockItems.isError || units.isError) ? (
+              {(isEditingAnyVoucher || checkTally) && (targetLedgers.isError || voucherTypes.isError || stockItems.isError || units.isError) ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 p-3">
-                  <p role="alert" className="text-sm text-destructive">Could not load ledger, stock-item, or unit choices from the selected Tally company.</p>
+                  <p role="alert" className="text-sm text-destructive">Could not load existing Tally master choices from the selected company.</p>
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={targetLedgers.isFetching || stockItems.isFetching || units.isFetching}
+                    disabled={targetLedgers.isFetching || voucherTypes.isFetching || stockItems.isFetching || units.isFetching}
                     onClick={() => {
                       void targetLedgers.refetch();
+                      void voucherTypes.refetch();
                       void stockItems.refetch();
                       void units.refetch();
                     }}
@@ -1170,13 +1214,13 @@ function ImportPreviewPanel({
                 </div>
               ) : null}
               {masterFeedback ? <p role="status" className="text-sm text-muted-foreground">{masterFeedback}</p> : null}
-              {data.checked_against_tally && !missingLedgers.length ? (
-                <p role="status" className="text-sm text-success">All voucher ledger names were found in Tally.</p>
+              {data.checked_against_tally && !missingMasters.length ? (
+                <p role="status" className="text-sm text-success">All required Tally masters were found.</p>
               ) : null}
               {missingMasters.length ? (
                 <section className="rounded-md border border-warning/40 bg-warning/5 p-3" aria-label="Resolve missing Tally masters">
                   <h3 className="text-sm font-medium">Resolve missing Tally masters</h3>
-                  <p className="mt-1 text-xs text-muted-foreground">Create missing masters, or map a missing ledger to an existing one to avoid duplicates.</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Map each missing master to an existing master of the same type, or create it in Tally.</p>
                   <ul className="mt-3 grid gap-2 sm:grid-cols-2">
                     {missingMasters.map((master) => (
                       <li key={`${master.kind}:${master.name}`} className="flex flex-wrap items-center justify-between gap-2 rounded border bg-card p-2 text-sm">
@@ -1186,11 +1230,11 @@ function ImportPreviewPanel({
                             <select
                               aria-label={`Map missing ledger ${master.name} to an existing ledger`}
                               className="h-9 max-w-56 rounded-md border border-input bg-background px-2 text-sm"
-                              value={ledgerMappings[master.name] ?? ""}
+                              value={masterMappings.ledger[master.name] ?? ""}
                               disabled={targetLedgers.isPending || targetLedgers.isError || preview.isFetching}
                               onChange={(event) => {
                                 setMasterFeedback(null);
-                                mapLedgerToExisting(master.name, event.target.value);
+                                mapMasterToExisting(master.kind, master.name, event.target.value);
                               }}
                             >
                               <option value="">Use existing ledger…</option>
@@ -1198,25 +1242,77 @@ function ImportPreviewPanel({
                                 <option key={ledger.id} value={ledger.name}>{ledger.name}</option>
                               ))}
                             </select>
+                          ) : master.kind === "voucher-type" ? (
+                            <select
+                              aria-label={`Map missing voucher type ${master.name} to an existing voucher type`}
+                              className="h-9 max-w-56 rounded-md border border-input bg-background px-2 text-sm"
+                              value={masterMappings["voucher-type"][master.name] ?? ""}
+                              disabled={voucherTypes.isPending || voucherTypes.isError || preview.isFetching}
+                              onChange={(event) => {
+                                setMasterFeedback(null);
+                                mapMasterToExisting(master.kind, master.name, event.target.value);
+                              }}
+                            >
+                              <option value="">Use existing voucher type…</option>
+                              {(voucherTypes.data?.items ?? []).map((type) => (
+                                <option key={type.name} value={type.name}>{type.name}</option>
+                              ))}
+                            </select>
+                          ) : master.kind === "stock-item" ? (
+                            <select
+                              aria-label={`Map missing stock item ${master.name} to an existing stock item`}
+                              className="h-9 max-w-56 rounded-md border border-input bg-background px-2 text-sm"
+                              value={masterMappings["stock-item"][master.name] ?? ""}
+                              disabled={stockItems.isPending || stockItems.isError || preview.isFetching}
+                              onChange={(event) => {
+                                setMasterFeedback(null);
+                                mapMasterToExisting(master.kind, master.name, event.target.value);
+                              }}
+                            >
+                              <option value="">Use existing stock item…</option>
+                              {(stockItems.data?.items ?? []).map((item) => (
+                                <option key={item.name} value={item.name}>
+                                  {item.name}{item.unit ? ` · ${item.unit}` : ""}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <select
+                              aria-label={`Map missing unit ${master.name} to an existing unit`}
+                              className="h-9 max-w-56 rounded-md border border-input bg-background px-2 text-sm"
+                              value={masterMappings.unit[master.name] ?? ""}
+                              disabled={units.isPending || units.isError || preview.isFetching}
+                              onChange={(event) => {
+                                setMasterFeedback(null);
+                                mapMasterToExisting(master.kind, master.name, event.target.value);
+                              }}
+                            >
+                              <option value="">Use existing unit…</option>
+                              {(units.data?.items ?? []).map((unit) => (
+                                <option key={unit.name} value={unit.name}>{unit.name}</option>
+                              ))}
+                            </select>
+                          )}
+                          {master.kind !== "voucher-type" ? (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setMasterFeedback(null);
+                                if (master.kind === "ledger") setLedgerToCreate(master);
+                                else if (master.kind === "stock-item") setStockItemToCreate(master);
+                                else setUnitToCreate({ name: master.name });
+                              }}
+                            >
+                              Create {master.kind === "ledger" ? "ledger" : master.kind === "stock-item" ? "stock item" : "unit"}
+                            </Button>
                           ) : null}
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setMasterFeedback(null);
-                              if (master.kind === "ledger") setLedgerToCreate(master);
-                              else if (master.kind === "stock-item") setStockItemToCreate(master);
-                              else setUnitToCreate({ name: master.name });
-                            }}
-                          >
-                            Create {master.kind === "ledger" ? "ledger" : master.kind === "stock-item" ? "stock item" : "unit"}
-                          </Button>
                         </div>
                       </li>
                     ))}
                   </ul>
-                  {targetLedgers.isError ? (
-                    <p role="alert" className="mt-2 text-xs text-destructive">Existing ledgers could not be loaded, so mapping is unavailable. Retry loading Tally choices before mapping.</p>
+                  {(targetLedgers.isError || voucherTypes.isError || stockItems.isError || units.isError) ? (
+                    <p role="alert" className="mt-2 text-xs text-destructive">Some existing master choices could not be loaded, so mapping is unavailable for those types. Retry loading Tally choices.</p>
                   ) : null}
                 </section>
               ) : null}
@@ -1682,7 +1778,7 @@ function ImportPreviewPanel({
                     ? preview.isFetching ? "Checking against Tally…" : "Check Tally to enable posting"
                     : "Post valid vouchers to Tally"}
               </Button>
-              {!data.checked_against_tally ? <p className="text-xs text-muted-foreground">This checks all voucher ledger names and voucher types in Tally. Missing ledgers appear above with an option to create them.</p> : null}
+              {!data.checked_against_tally ? <p className="text-xs text-muted-foreground">This checks voucher types, ledgers, stock items, and units in Tally. Missing masters appear above with options to map to existing masters or create supported ones.</p> : null}
               {post.isError ? <p role="alert" className="text-sm text-destructive">{describeError(post.error)}</p> : null}
               {post.isSuccess ? (
                 <p role="status" className="text-sm">
@@ -1709,7 +1805,10 @@ function ImportPreviewPanel({
           voucher_type: canSelectVoucherType && invoiceVoucherType ? invoiceVoucherType : undefined,
           template_id: templateId || undefined,
           vouchers: Object.values(voucherEdits),
-          ledger_mappings: ledgerMappings,
+          ledger_mappings: masterMappings.ledger,
+          voucher_type_mappings: masterMappings["voucher-type"],
+          stock_item_mappings: masterMappings["stock-item"],
+          unit_mappings: masterMappings.unit,
         }, { onSuccess: () => setConfirmPost(false) })}
       />
       {ledgerToCreate ? (

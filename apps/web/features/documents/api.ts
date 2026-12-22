@@ -181,6 +181,9 @@ export function useImportPreview(
     templateId?: string;
     vouchers?: ImportVoucherEdit[];
     ledgerMappings?: Record<string, string>;
+    voucherTypeMappings?: Record<string, string>;
+    stockItemMappings?: Record<string, string>;
+    unitMappings?: Record<string, string>;
     enabled?: boolean;
   } = {},
 ) {
@@ -202,6 +205,9 @@ export function useImportPreview(
             template_id: options.templateId,
             vouchers: options.vouchers,
             ledger_mappings: options.ledgerMappings,
+            voucher_type_mappings: options.voucherTypeMappings,
+            stock_item_mappings: options.stockItemMappings,
+            unit_mappings: options.unitMappings,
           },
           signal,
         },
@@ -240,6 +246,9 @@ export function usePostDocumentImport(companyId: string, documentId: string) {
       template_id?: string;
       vouchers?: ImportVoucherEdit[];
       ledger_mappings?: Record<string, string>;
+      voucher_type_mappings?: Record<string, string>;
+      stock_item_mappings?: Record<string, string>;
+      unit_mappings?: Record<string, string>;
     }) =>
       apiRequest(`/companies/${companyId}/documents/${documentId}/import/post`, importPostResultSchema, {
         method: "POST",

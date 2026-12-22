@@ -160,21 +160,24 @@ class ImportPreview(BaseModel):
 
 class ImportLedgerMappings(BaseModel):
     ledger_mappings: dict[str, str] = Field(default_factory=dict, max_length=1000)
+    voucher_type_mappings: dict[str, str] = Field(default_factory=dict, max_length=1000)
+    stock_item_mappings: dict[str, str] = Field(default_factory=dict, max_length=1000)
+    unit_mappings: dict[str, str] = Field(default_factory=dict, max_length=1000)
 
-    @field_validator("ledger_mappings")
+    @field_validator("ledger_mappings", "voucher_type_mappings", "stock_item_mappings", "unit_mappings")
     @classmethod
-    def validate_ledger_mappings(cls, mappings: dict[str, str]) -> dict[str, str]:
+    def validate_master_mappings(cls, mappings: dict[str, str]) -> dict[str, str]:
         clean: dict[str, str] = {}
         seen_sources: set[str] = set()
         for source, target in mappings.items():
             source, target = source.strip(), target.strip()
             if not source or not target:
-                raise ValueError("Ledger mapping names cannot be blank.")
+                raise ValueError("Master mapping names cannot be blank.")
             if len(source) > 255 or len(target) > 255:
-                raise ValueError("Ledger mapping names cannot exceed 255 characters.")
+                raise ValueError("Master mapping names cannot exceed 255 characters.")
             source_key = source.casefold()
             if source_key in seen_sources:
-                raise ValueError("A source ledger can only be mapped once.")
+                raise ValueError("A source master can only be mapped once per type.")
             seen_sources.add(source_key)
             clean[source] = target
         return clean

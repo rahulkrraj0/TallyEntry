@@ -120,8 +120,8 @@ All document paths are company-scoped and require the company to belong to the s
 | DELETE | `/companies/{id}/documents/{document_id}` | Delete a stored file |
 | GET | `/companies/{id}/documents/{document_id}/download` | Download the file as an attachment |
 | GET | `/companies/{id}/documents/{document_id}/import/preview` | Preview parsed XML/Excel/CSV and text-based PDF invoice drafts; optional Tally name validation |
-| POST | `/companies/{id}/documents/{document_id}/import/preview` | Apply reviewed edits and optional `ledger_mappings` (`source ledger` → existing target ledger), then recheck in Tally |
-| POST | `/companies/{id}/documents/{document_id}/import/post` | Post valid imported vouchers to Tally |
+| POST | `/companies/{id}/documents/{document_id}/import/preview` | Apply reviewed edits and optional `ledger_mappings`, `voucher_type_mappings`, `stock_item_mappings`, and `unit_mappings` (source master → existing target master), then recheck in Tally |
+| POST | `/companies/{id}/documents/{document_id}/import/post` | Apply the same optional master mappings and post valid imported vouchers to Tally |
 | POST | `/companies/{id}/exports` | Generate a CSV report export |
 | GET | `/companies/{id}/exports` | Export history |
 
@@ -133,7 +133,7 @@ The Document Center recognizes the uploaded Vouchrit Excel templates for Journal
 
 The two uploaded Vouchrit bank-statement Excel layouts (Date/Narration/Withdrawals/Deposits/Balance and Date/Narration/Amount/Debit-Credit/Balance) are accepted through Bank Statements, separately from voucher imports.
 
-The Excel Import page provides one shared upload control and a **Template** menu for all supported voucher workbooks. The Sales, Purchase, Journal, Credit Note, and Debit Note transaction pages also provide upload controls and a **Template** menu limited to the matching voucher type. When a Tally check finds a missing ledger or stock item, the import preview offers to create it in Tally; ledger group and stock-item group/unit details can be reviewed before saving. Files are served from the web app's `/templates/` static directory.
+The Excel Import page provides one shared upload control and a **Template** menu for all supported voucher workbooks. The Sales, Purchase, Journal, Credit Note, and Debit Note transaction pages also provide upload controls and a **Template** menu limited to the matching voucher type. When a Tally check finds a missing ledger, voucher type, stock item, or unit, the import preview offers to map it to an existing master of the same type; ledgers, stock items, and units can also be created in Tally. Mappings are checked against Tally during preview and posting. Ledger group and stock-item group/unit details can be reviewed before creating a master. Files are served from the web app's `/templates/` static directory.
 
 ## Missing contracts (frontend shows these as unavailable)
 

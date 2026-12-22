@@ -12,7 +12,7 @@ import { FormField } from "@/features/auth/form-field";
 import { apiRequest } from "@/lib/api/client";
 import type { MutationResult } from "@/lib/api/schemas";
 
-import { validateSimpleUnitNames } from "@/features/documents/unit-matching";
+import { findTallyUnit, validateSimpleUnitNames } from "@/features/documents/unit-matching";
 import { useCreateCatalogMaster, useUpdateCatalogMaster } from "./catalog-api";
 
 type CatalogRow = Record<string, unknown> & { name?: string };
@@ -139,6 +139,9 @@ export function CatalogMasterDialog({
       { signal },
     ),
   });
+  const selectedBaseUnit = endpoint === "stock-items"
+    ? findTallyUnit(units.data?.items, String(values.unit))
+    : undefined;
 
   useEffect(() => {
     if (!open) return;
@@ -240,12 +243,18 @@ export function CatalogMasterDialog({
     event.preventDefault();
     const name = String(values.name).trim();
     const parent = String(values.parent).trim();
-    const unit = String(values.unit).trim();
     if (!name) return setProblem("Name is required");
     if (endpoint !== "groups" && endpoint !== "units" && endpoint !== "cost-categories" && endpoint !== "stock-groups" && endpoint !== "stock-items" && !parent) {
       return setProblem("Parent is required");
     }
-    if (endpoint === "stock-items" && !unit) return setProblem("Unit is required for a stock item");
+    if (endpoint === "stock-items") {
+      if (units.isPending || units.isError) {
+        return setProblem("Could not verify unit names from Tally. Refresh the unit list and try again.");
+      }
+      if (!selectedBaseUnit) {
+        return setProblem("Select an existing Tally unit or create the unit before creating this stock item.");
+      }
+    }
     if (endpoint === "stock-items" && (!DECIMAL.test(String(values.opening_balance)) || !DECIMAL.test(String(values.opening_rate)))) {
       return setProblem("Opening quantity and rate must be valid decimals");
     }
@@ -279,7 +288,10 @@ export function CatalogMasterDialog({
     const body: Record<string, string | boolean> = { name };
     if (endpoint !== "units" && endpoint !== "cost-categories" && parent) body.parent = parent;
     if (endpoint === "stock-items") {
-      body.unit = unit;
+      if (!selectedBaseUnit) {
+        return setProblem("Select an existing Tally unit or create the unit before creating this stock item.");
+      }
+      body.unit = selectedBaseUnit.name;
       const productCode = String(values.product_code).trim();
       if (productCode) body.product_code = productCode;
       const category = String(values.category).trim();
@@ -465,7 +477,7 @@ export function CatalogMasterDialog({
               <select
                 id="master-unit"
                 className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-                value={dependencyToCreate === "units" ? CREATE_UNIT_OPTION : String(values.unit)}
+                value={dependencyToCreate === "units" ? CREATE_UNIT_OPTION : selectedBaseUnit?.name ?? ""}
                 onChange={(event) => {
                   if (event.target.value === CREATE_UNIT_OPTION) {
                     setDependencyToCreate("units");
@@ -484,6 +496,13 @@ export function CatalogMasterDialog({
                 <option value={CREATE_UNIT_OPTION}>Create new unit…</option>
               </select>
             </FormField>
+            {!units.isPending && !units.isError && !selectedBaseUnit ? (
+              <p role="alert" className="text-sm text-warning">
+                {values.unit
+                  ? `The imported unit '${String(values.unit)}' is not in this Tally company. Create that unit here or select an existing one before creating the stock item.`
+                  : "Select an existing Tally unit or create one before creating the stock item."}
+              </p>
+            ) : null}
             {dependencyToCreate === "units" ? (
               <div className="space-y-2 rounded-md border p-3">
                 <p className="text-sm font-medium">Create simple unit first</p>
@@ -679,7 +698,13 @@ export function CatalogMasterDialog({
         <CatalogFormError error={mutation.error} />
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" onClick={onClose} disabled={mutation.isPending}>Cancel</Button>
-          <Button type="submit" disabled={mutation.isPending || createDependency.isPending}>{mutation.isPending ? "Saving…" : master ? "Save changes" : "Create"}</Button>
+          <Button
+            type="submit"
+            disabled={mutation.isPending || createDependency.isPending ||
+              (endpoint === "stock-items" && (units.isPending || units.isError || !selectedBaseUnit))}
+          >
+            {mutation.isPending ? "Saving…" : master ? "Save changes" : "Create"}
+          </Button>
         </div>
       </form>
     </Dialog>

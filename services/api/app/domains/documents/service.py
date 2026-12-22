@@ -443,6 +443,34 @@ def _apply_ledger_mappings(vouchers: list[parsers.Draft], mappings: dict[str, st
                 line.accounting_ledger_candidates = None
 
 
+def _apply_inventory_master_mappings(
+    vouchers: list[parsers.Draft],
+    stock_item_mappings: dict[str, str] | None,
+    unit_mappings: dict[str, str] | None,
+) -> None:
+    stock_items = {
+        source.strip().casefold(): target.strip()
+        for source, target in (stock_item_mappings or {}).items()
+    }
+    units = {
+        source.strip().casefold(): target.strip()
+        for source, target in (unit_mappings or {}).items()
+    }
+    for draft in vouchers:
+        for line in draft.inventory:
+            line.stock_item = stock_items.get(line.stock_item.strip().casefold(), line.stock_item)
+            line.unit = units.get(line.unit.strip().casefold(), line.unit)
+
+
+def _apply_voucher_type_mappings(vouchers: list[parsers.Draft], mappings: dict[str, str] | None) -> None:
+    by_source = {
+        source.strip().casefold(): target.strip()
+        for source, target in (mappings or {}).items()
+    }
+    for draft in vouchers:
+        draft.voucher_type = by_source.get(draft.voucher_type.strip().casefold(), draft.voucher_type)
+
+
 async def _tally_names(
     ctx: CompanyContext, *, include_stock_items: bool = False
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
@@ -733,6 +761,9 @@ async def preview_import(
     template_id: uuid.UUID | None = None,
     voucher_edits: list[s.ImportVoucherEdit] | None = None,
     ledger_mappings: dict[str, str] | None = None,
+    stock_item_mappings: dict[str, str] | None = None,
+    unit_mappings: dict[str, str] | None = None,
+    voucher_type_mappings: dict[str, str] | None = None,
 ) -> s.ImportPreview:
     doc = await get_document(ctx, doc_id)
     template = await get_template(ctx.session, ctx, template_id, "invoice") if template_id else None
@@ -740,6 +771,8 @@ async def preview_import(
     parsed, _ = await _parse_or_record(ctx, doc, voucher_type, sales_party_ledger, target_ctx.company.gstin, template)
     _apply_voucher_edits(parsed.vouchers, voucher_edits)
     _apply_ledger_mappings(parsed.vouchers, ledger_mappings)
+    _apply_inventory_master_mappings(parsed.vouchers, stock_item_mappings, unit_mappings)
+    _apply_voucher_type_mappings(parsed.vouchers, voucher_type_mappings)
     sources = _source_companies(parsed.vouchers)
     vouchers_to_show = _for_source(parsed.vouchers, source_company_gstin)
     if check_tally:
@@ -783,6 +816,8 @@ async def post_import(ctx: CompanyContext, doc_id: uuid.UUID, body: s.ImportPost
     parsed, active_template = await _parse_or_record(ctx, doc, body.voucher_type, body.sales_party_ledger, target_ctx.company.gstin, template)
     _apply_voucher_edits(parsed.vouchers, body.vouchers)
     _apply_ledger_mappings(parsed.vouchers, body.ledger_mappings)
+    _apply_inventory_master_mappings(parsed.vouchers, body.stock_item_mappings, body.unit_mappings)
+    _apply_voucher_type_mappings(parsed.vouchers, body.voucher_type_mappings)
     sources = _source_companies(parsed.vouchers)
     if sources and not body.source_company_gstin:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose which business section to import.")
