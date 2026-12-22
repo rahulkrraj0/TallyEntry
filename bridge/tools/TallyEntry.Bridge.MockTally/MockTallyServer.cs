@@ -349,16 +349,21 @@ public sealed class MockTallyServer : IDisposable
                 else if (sum != 0m) errs.Add("Voucher totals do not match");
                 else if (action == "Alter")
                 {
-                    var remoteId = (string?)v.Attribute("REMOTEID");
-                    var voucherKey = (string?)v.Attribute("VCHKEY");
-                    var idx = Vouchers[company].FindIndex(x => x.RemoteId == remoteId && x.MasterId == voucherKey && x.Type == type);
-                    if (idx < 0) errs.Add("Voucher to alter not found by REMOTEID and VCHKEY");
+                    var tagName = (string?)v.Attribute("TAGNAME");
+                    var tagValue = (string?)v.Attribute("TAGVALUE");
+                    var origDate = (string?)v.Attribute("DATE");
+                    var idx = string.Equals(tagName, "MASTERID", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(tagValue)
+                        ? Vouchers[company].FindIndex(x => x.MasterId == tagValue && x.Type == type && (string.IsNullOrWhiteSpace(origDate) || x.Date == origDate))
+                        : -1;
+                    if (idx < 0) errs.Add("Voucher to alter not found by MASTERID and DATE");
                     else
                     {
                         var current = Vouchers[company][idx];
+                        var newType = v.Element("VOUCHERTYPENAME")?.Value ?? current.Type;
                         var amount = allEntries.Where(e => decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture) < 0)
                             .Sum(e => -decimal.Parse(e.Element("AMOUNT")!.Value, CultureInfo.InvariantCulture));
                         Vouchers[company][idx] = current with {
+                            Type = newType,
                             Date = v.Element("DATE")?.Value ?? current.Date,
                             Reference = reference,
                             Total = amount

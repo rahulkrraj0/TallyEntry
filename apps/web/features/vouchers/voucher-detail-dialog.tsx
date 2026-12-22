@@ -11,23 +11,27 @@ import type { MutationResult } from "@/lib/api/schemas";
 import { formatAmount } from "@/lib/utils/amount";
 
 import { useCancelVoucher, useVoucherDetail } from "./api";
+import { VoucherFormDialog } from "./voucher-form-dialog";
 
 export function VoucherDetailDialog({
   companyId,
   guid,
   open,
+  ledgers = [],
   onClose,
   onResult,
 }: {
   companyId: string;
   guid: string | null;
   open: boolean;
+  ledgers?: string[];
   onClose: () => void;
   onResult: (result: MutationResult, what: string) => void;
 }) {
   const detail = useVoucherDetail(open ? companyId : null, guid);
   const cancel = useCancelVoucher(companyId);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
 
   const v = detail.data;
 
@@ -163,22 +167,38 @@ export function VoucherDetailDialog({
             {/* Actions */}
             <div className="flex justify-end gap-2 border-t pt-3">
               {!v.is_cancelled ? (
-                <Button variant="destructive" size="sm" onClick={() => setConfirmCancel(true)}>
-                  Cancel voucher
-                </Button>
+                <>
+                  <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+                    Edit voucher
+                  </Button>
+                  <Button variant="destructive" size="sm" onClick={() => setConfirmCancel(true)}>
+                    Cancel voucher
+                  </Button>
+                </>
               ) : null}
               <Button variant="outline" onClick={onClose}>
                 Close
               </Button>
             </div>
-            {!v.is_cancelled ? (
-              <p className="text-xs text-muted-foreground">
-                Voucher editing is temporarily disabled to prevent duplicates while TallyPrime update behavior is verified.
-              </p>
-            ) : null}
           </div>
         ) : null}
       </Dialog>
+
+      {v && !v.is_cancelled ? (
+        <VoucherFormDialog
+          companyId={companyId}
+          family={null}
+          voucher={v}
+          open={editOpen}
+          ledgers={ledgers}
+          onClose={() => setEditOpen(false)}
+          onResult={(result, what) => {
+            onResult(result, what);
+            setEditOpen(false);
+            onClose();
+          }}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={confirmCancel}

@@ -81,6 +81,13 @@ const VOUCHER_FAMILIES: Record<string, string> = {
   "/reports/ledger": "",
 };
 
+const VOUCHER_DETAIL_VIEWS = new Set([
+  ...Object.keys(VOUCHER_FAMILIES),
+  "/reports/daybook",
+  "/reports/sales-register",
+  "/reports/purchase-register",
+]);
+
 const VOUCHER_IMPORT_SECTIONS: Record<string, { type: "journal" | "sales" | "purchase" | "credit-note" | "debit-note"; title: string }> = {
   "/sales": { type: "sales", title: "Sales vouchers" },
   "/purchase": { type: "purchase", title: "Purchase vouchers" },
@@ -191,6 +198,7 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
 
   // Voucher CRUD state
   const isVoucherView = path in VOUCHER_FAMILIES;
+  const canOpenVoucherDetail = VOUCHER_DETAIL_VIEWS.has(path);
   const voucherFamily = VOUCHER_FAMILIES[path] ?? null;
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedGuid, setSelectedGuid] = useState<string | null>(null);
@@ -253,10 +261,10 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
     }
   }, [pendingJob.data, pendingJob.isError, pendingMutation, query.refetch, showToast]);
 
-  // Fetch ledger names for the create form autocomplete
+  // Fetch ledger names for the create/edit form autocomplete
   const ledgersQuery = useQuery({
     queryKey: ["companies", active?.id, "ledgers-for-form"],
-    enabled: Boolean(active && isVoucherView && createOpen),
+    enabled: Boolean(active && ((isVoucherView && createOpen) || (canOpenVoucherDetail && detailOpen))),
     queryFn: ({ signal }) =>
       apiRequest(`/companies/${active?.id}/ledgers`, z.unknown(), { signal }),
   });
@@ -490,8 +498,8 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
                   {visibleRows.map((row, index) => (
                     <tr
                       key={`${String(row.voucher_guid ?? row.guid ?? row.name ?? row.group ?? row.ledger ?? "row")}-${index}`}
-                      className={isVoucherView && row.guid ? "cursor-pointer hover:bg-muted/50" : "hover:bg-muted/30"}
-                      onClick={isVoucherView && row.guid ? () => { setSelectedGuid(String(row.guid)); setDetailOpen(true); } : undefined}
+                      className={canOpenVoucherDetail && row.guid ? "cursor-pointer hover:bg-muted/50" : "hover:bg-muted/30"}
+                      onClick={canOpenVoucherDetail && row.guid ? () => { setSelectedGuid(String(row.guid)); setDetailOpen(true); } : undefined}
                     >
                       {columns.map((column) => <td key={column} className="break-words px-4 py-3 align-top [overflow-wrap:anywhere]">{formatValue(row[column])}</td>)}
                       {isCatalogCrud ? (
@@ -549,12 +557,13 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
         />
       ) : null}
 
-      {/* Voucher detail + cancel dialog */}
-      {isVoucherView && active ? (
+      {/* Voucher detail + edit + cancel dialog */}
+      {canOpenVoucherDetail && active ? (
         <VoucherDetailDialog
           companyId={active.id}
           guid={selectedGuid}
           open={detailOpen}
+          ledgers={ledgerNames}
           onClose={() => { setDetailOpen(false); setSelectedGuid(null); }}
           onResult={handleResult}
         />

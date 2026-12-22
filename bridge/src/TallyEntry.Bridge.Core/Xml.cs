@@ -468,17 +468,24 @@ public static class TallyXmlBuilder
 
     public static string UpdateVoucher(string company, VoucherInfo existing, VoucherSpec s)
     {
-        if (string.IsNullOrWhiteSpace(existing.Guid) || string.IsNullOrWhiteSpace(existing.VchKey))
-            throw new ValidationException("VOUCHER_UPDATE_KEY_MISSING", "Tally did not return the voucher GUID and VCHKEY required to safely alter it.");
-        if (string.IsNullOrWhiteSpace(existing.RemoteId))
-            throw new ValidationException("VOUCHER_UPDATE_REMOTE_ID_MISSING", "Tally did not return the original voucher REMOTEID required to safely alter it.");
+        if (string.IsNullOrWhiteSpace(existing.MasterId))
+            throw new ValidationException("VOUCHER_UPDATE_KEY_MISSING", "Tally did not return the voucher MASTERID required to safely alter it.");
+        var origDate = (existing.Date ?? "").Trim().Replace("-", "");
+        if (origDate.Length != 8)
+            throw new ValidationException("VOUCHER_UPDATE_KEY_MISSING", "Tally did not return the voucher date required to safely alter it.");
         var v = XElement.Parse(CreateVoucher(company, s)).Descendants("VOUCHER").Single();
         v.SetAttributeValue("ACTION", "Alter");
-        v.SetAttributeValue("REMOTEID", existing.RemoteId);
-        v.SetAttributeValue("VCHKEY", existing.VchKey);
+        v.SetAttributeValue("TAGNAME", "MASTERID");
+        v.SetAttributeValue("TAGVALUE", existing.MasterId);
+        v.SetAttributeValue("DATE", origDate);
         v.SetAttributeValue("VCHTYPE", existing.VoucherType);
+        if (!string.IsNullOrWhiteSpace(existing.RemoteId))
+            v.SetAttributeValue("REMOTEID", existing.RemoteId);
+        if (!string.IsNullOrWhiteSpace(existing.VchKey))
+            v.SetAttributeValue("VCHKEY", existing.VchKey);
+        if (!string.IsNullOrWhiteSpace(existing.Guid))
+            v.AddFirst(new XElement("GUID", existing.Guid));
         v.AddFirst(new XElement("MASTERID", existing.MasterId));
-        v.AddFirst(new XElement("GUID", existing.Guid));
         return BuildVoucherImport(company, v);
     }
 

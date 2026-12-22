@@ -300,9 +300,8 @@ public sealed class JobProcessor(IJobStore store, AdapterFactory factory, TrustP
             case JobOperation.DeleteLedger: Validators.LedgerName(j.LedgerName ?? throw new ValidationException("VALIDATION_REQUIRED", "Ledger name is required.")); break;
             case JobOperation.CreateVoucher: Validators.Voucher(j.Voucher ?? throw new ValidationException("VALIDATION_REQUIRED", "Voucher payload missing.")); break;
             case JobOperation.UpdateVoucher:
-                throw new PolicyException(
-                    "VOUCHER_UPDATE_DISABLED_UNVERIFIED",
-                    "Voucher updates are disabled until the TallyPrime Alter request is verified. No request was sent to Tally.");
+                Validators.VoucherUpdate(j.VoucherGuid ?? "", j.Voucher ?? throw new ValidationException("VALIDATION_REQUIRED", "Voucher payload missing."));
+                break;
             case JobOperation.CancelVoucher:
                 if (string.IsNullOrWhiteSpace(j.VoucherGuid) || string.IsNullOrWhiteSpace(j.VoucherType))
                     throw new ValidationException("VALIDATION_REQUIRED", "Cancel needs voucher type and GUID (never voucher number alone)."); break;

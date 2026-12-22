@@ -81,11 +81,11 @@ public abstract class TallyXmlAdapter(TallyHttpClient http, string name) : ITall
         var existing = matches.SingleOrDefault(v => string.Equals(v.Guid, guid, StringComparison.OrdinalIgnoreCase));
         if (existing == null)
             throw new TallyRejectedException("VOUCHER_NOT_FOUND", "The voucher could not be found in Tally; no update was sent.");
-        if (string.IsNullOrWhiteSpace(existing.VchKey))
-            throw new TallyRejectedException("VOUCHER_UPDATE_KEY_MISSING", "Tally did not provide the voucher VCHKEY; no update was sent to avoid creating a duplicate.");
-        if (string.IsNullOrWhiteSpace(existing.RemoteId))
-            throw new TallyRejectedException("VOUCHER_UPDATE_REMOTE_ID_MISSING",
-                "This voucher has no original Tally REMOTEID, so it cannot be safely altered through XML import. No update was sent.");
+        if (string.IsNullOrWhiteSpace(existing.MasterId))
+            throw new TallyRejectedException("VOUCHER_UPDATE_KEY_MISSING", "Tally did not provide the voucher MASTERID; no update was sent to avoid creating a duplicate.");
+        var origDate = (existing.Date ?? "").Trim().Replace("-", "");
+        if (origDate.Length != 8)
+            throw new TallyRejectedException("VOUCHER_UPDATE_KEY_MISSING", "Tally did not provide the voucher date; no update was sent to avoid creating a duplicate.");
         spec = await ResolveInventoryGodownsAsync(ep, company, spec, ct);
         var r = TallyResponseParser.ParseImport(await http.SendAsync(ep, TallyXmlBuilder.UpdateVoucher(company, existing, spec), ct));
         if (!r.HasErrors && r.Created > 0)

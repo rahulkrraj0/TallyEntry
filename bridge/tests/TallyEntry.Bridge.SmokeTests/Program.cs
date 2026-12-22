@@ -389,7 +389,7 @@ await T("Cloud wire and XML support cost-category mutations", async () =>
     Eq(category.Element("ALLOCATENONREVENUE")?.Value, "No", "non-revenue allocation");
     await Task.CompletedTask;
 });
-await T("Voucher update XML identifies the voucher by GUID and alters instead of creating", async () =>
+await T("Voucher update XML identifies the voucher by MASTERID + DATE and alters instead of creating", async () =>
 {
     var existing = new VoucherInfo("voucher-guid", "42", "Sales", "S-42", "20261117", false, "WEB-0001", "vch-key-42", "original-remote-id");
     var body = XDocument.Parse(TallyXmlBuilder.UpdateVoucher("Demo Co", existing, Env.Sales("WEB-0001")));
@@ -397,16 +397,22 @@ await T("Voucher update XML identifies the voucher by GUID and alters instead of
     Eq(body.Root?.Element("HEADER")?.Element("TYPE")?.Value, "Data", "request type");
     var voucher = body.Descendants("VOUCHER").Single();
     Eq((string?)voucher.Attribute("ACTION"), "Alter", "action");
+    Eq((string?)voucher.Attribute("TAGNAME"), "MASTERID", "tag name");
+    Eq((string?)voucher.Attribute("TAGVALUE"), "42", "tag value");
+    Eq((string?)voucher.Attribute("DATE"), "20261117", "original date");
     Eq((string?)voucher.Attribute("REMOTEID"), "original-remote-id", "original remote id");
     Eq((string?)voucher.Attribute("VCHKEY"), "vch-key-42", "Tally voucher key");
     Eq((string?)voucher.Attribute("OBJVIEW"), "Accounting Voucher View", "view");
     Eq(voucher.Element("GUID")?.Value, "voucher-guid", "guid");
     Eq(voucher.Element("MASTERID")?.Value, "42", "master id");
     Eq(voucher.Element("DATE")?.Value, "20261117", "date");
+    var noRemote = XDocument.Parse(TallyXmlBuilder.UpdateVoucher("Demo Co", existing with { RemoteId = "", VchKey = "" }, Env.Sales("WEB-0001"))).Descendants("VOUCHER").Single();
+    Eq((string?)noRemote.Attribute("TAGNAME"), "MASTERID", "still uses MASTERID without REMOTEID");
+    Eq(noRemote.Attribute("REMOTEID"), null, "omits blank REMOTEID");
     await Throws<ValidationException>(() => Task.Run(() => TallyXmlBuilder.UpdateVoucher("Demo Co",
-        existing with { VchKey = "" }, Env.Sales("WEB-0001"))), "VOUCHER_UPDATE_KEY_MISSING");
+        existing with { MasterId = "" }, Env.Sales("WEB-0001"))), "VOUCHER_UPDATE_KEY_MISSING");
     await Throws<ValidationException>(() => Task.Run(() => TallyXmlBuilder.UpdateVoucher("Demo Co",
-        existing with { RemoteId = "" }, Env.Sales("WEB-0001"))), "VOUCHER_UPDATE_REMOTE_ID_MISSING");
+        existing with { Date = "" }, Env.Sales("WEB-0001"))), "VOUCHER_UPDATE_KEY_MISSING");
     await Task.CompletedTask;
 });
 await T("Voucher update preserves bill allocations and inventory lines through the cloud wire and XML", async () =>
@@ -584,7 +590,7 @@ await T("Concurrency: 20 distinct + 20 duplicates of one key -> 21 vouchers", as
 
 Console.WriteLine("\n== 5. UNCERTAIN handling and reconciliation (no duplicate postings) ==");
 await T("Response lost AFTER Tally created voucher -> Uncertain, NOT resent, reconcile finds it", async () => { using var e = new Env(); e.Mock.QueueFault(Fault.DropAfterProcessing); var j = await e.Proc.ProcessAsync(e.VJob("u1", "WEB-0020"), ct); Eq(j.State, JobState.Uncertain, "state"); Eq(e.Mock.ImportRequests, 1, "no hidden retry"); Eq(e.Mock.VoucherCount("Demo Co"), 1, "created"); var r = await e.Proc.ProcessAsync(e.VJob("u1", "WEB-0020"), ct); Eq(r.State, JobState.Succeeded, "reconciled"); Is(r.Reconciled, "flag"); Eq(e.Mock.ImportRequests, 1, "still one import"); Eq(e.Mock.VoucherCount("Demo Co"), 1, "still one voucher"); });
-await T("Voucher update is rejected before sending anything to Tally", async () =>
+await T("Voucher update alters the existing voucher in place via MASTERID + DATE without duplicating", async () =>
 {
     using var e = new Env();
     var guid = e.Mock.SeedVoucherWithLines("Demo Co", "Sales", "S-EDIT", "20261117",
@@ -597,18 +603,18 @@ await T("Voucher update is rejected before sending anything to Tally", async () 
         Voucher = Env.Sales("UPDATED-REF") with { Narration = "Updated voucher" }
     };
     var result = await e.Proc.ProcessAsync(job, ct);
-    Eq(result.State, JobState.Failed, "job state");
-    Eq(result.ErrorCode, "VOUCHER_UPDATE_DISABLED_UNVERIFIED", "error code");
+    Eq(result.State, JobState.Succeeded, "job state");
     Eq(e.Mock.VoucherCount("Demo Co"), 1, "no duplicate voucher");
-    Eq(e.Mock.ImportRequests, 0, "no import was sent");
+    Eq(e.Mock.ImportRequests, 1, "single alter import was sent");
+    Eq(e.Mock.VoucherExtras[guid].Narration, "Updated voucher", "narration updated in place");
 });
-await T("Voucher update without Tally VCHKEY fails before sending an import", async () =>
+await T("Voucher update without Tally MASTERID fails before sending an import", async () =>
 {
     using var e = new Env();
     var guid = e.Mock.SeedVoucherWithLines("Demo Co", "Sales", "S-EDIT", "20261117",
         new MockVoucherExtra(Entries: [("ABC Traders", -1180m), ("Sales Account", 1000m), ("Output GST", 180m)]));
     e.Mock.ReadResponseOverride = id => id == "TEVoucherLookup"
-        ? "<ENVELOPE><BODY><DATA><COLLECTION><VOUCHER GUID=\"" + guid + "\" MASTERID=\"101\" VCHTYPE=\"Sales\" NUMBER=\"S-EDIT\" DATE=\"20261117\"/></COLLECTION></DATA></BODY></ENVELOPE>"
+        ? "<ENVELOPE><BODY><DATA><COLLECTION><VOUCHER GUID=\"" + guid + "\" VCHTYPE=\"Sales\" NUMBER=\"S-EDIT\" DATE=\"20261117\"/></COLLECTION></DATA></BODY></ENVELOPE>"
         : null;
     var job = new BridgeJob
     {
@@ -617,27 +623,23 @@ await T("Voucher update without Tally VCHKEY fails before sending an import", as
     };
     var result = await e.Proc.ProcessAsync(job, ct);
     Eq(result.State, JobState.Failed, "job state");
-    Eq(result.ErrorCode, "VOUCHER_UPDATE_DISABLED_UNVERIFIED", "error code");
+    Eq(result.ErrorCode, "VOUCHER_UPDATE_KEY_MISSING", "error code");
     Eq(e.Mock.ImportRequests, 0, "no import was sent");
     Eq(e.Mock.VoucherCount("Demo Co"), 1, "no duplicate voucher");
 });
-await T("Voucher update without an original REMOTEID fails before sending an import", async () =>
+await T("Voucher update without an original REMOTEID succeeds via MASTERID + DATE", async () =>
 {
     using var e = new Env();
     var guid = e.Mock.SeedVoucherWithLines("Demo Co", "Sales", "S-EDIT", "20261117",
         new MockVoucherExtra(Entries: [("ABC Traders", -1180m), ("Sales Account", 1000m), ("Output GST", 180m)]));
-    e.Mock.ReadResponseOverride = id => id == "TEVoucherLookup"
-        ? "<ENVELOPE><BODY><DATA><COLLECTION><VOUCHER GUID=\"" + guid + "\" MASTERID=\"101\" VCHKEY=\"vch-key-101\" VCHTYPE=\"Sales\" NUMBER=\"S-EDIT\" DATE=\"20261117\"/></COLLECTION></DATA></BODY></ENVELOPE>"
-        : null;
     var job = new BridgeJob
     {
         Id = "job-update-no-remote-id", IdempotencyKey = "update-no-remote-id", Operation = JobOperation.UpdateVoucher,
         CompanyGuid = Env.Co.Guid, CompanyName = Env.Co.Name, Endpoint = e.Ep, VoucherGuid = guid, Voucher = Env.Sales("UPDATED-REF")
     };
     var result = await e.Proc.ProcessAsync(job, ct);
-    Eq(result.State, JobState.Failed, "job state");
-    Eq(result.ErrorCode, "VOUCHER_UPDATE_DISABLED_UNVERIFIED", "error code");
-    Eq(e.Mock.ImportRequests, 0, "no import was sent");
+    Eq(result.State, JobState.Succeeded, "job state");
+    Eq(e.Mock.ImportRequests, 1, "alter import sent");
     Eq(e.Mock.VoucherCount("Demo Co"), 1, "no duplicate voucher");
 });
 await T("Voucher with a prior duplicate-producing update is blocked under new idempotency keys", async () =>
@@ -658,8 +660,8 @@ await T("Voucher with a prior duplicate-producing update is blocked under new id
         CompanyGuid = Env.Co.Guid, CompanyName = Env.Co.Name, Endpoint = e.Ep, VoucherGuid = guid, Voucher = Env.Sales("UPDATED-REF")
     };
     var result = await e.Proc.ProcessAsync(job, ct);
-    Eq(result.State, JobState.Failed, "job state");
-    Eq(result.ErrorCode, "VOUCHER_UPDATE_DISABLED_UNVERIFIED", "error code");
+    Eq(result.State, JobState.ManualReview, "job state");
+    Eq(result.ErrorCode, "VOUCHER_UPDATE_BLOCKED_AFTER_DUPLICATE", "error code");
     Eq(e.Mock.ImportRequests, 0, "no import was sent");
 });
 await T("Connection dropped BEFORE processing -> Uncertain -> not found -> Failed -> retry -> exactly one voucher", async () => { using var e = new Env(); e.Mock.SeedVoucher("Demo Co", "Sales", "UNRELATED-1"); e.Mock.QueueFault(Fault.DropBeforeProcessing); var j = await e.Proc.ProcessAsync(e.VJob("u2", "WEB-0021"), ct); Eq(j.State, JobState.Uncertain, "state"); var r = await e.Proc.ProcessAsync(e.VJob("u2", "WEB-0021"), ct); Eq(r.State, JobState.Failed, "after reconcile"); Eq(r.ErrorCode, "NOT_FOUND_SAFE_TO_RETRY", "code"); var rr = await e.Proc.RetryAsync("u2", ct); Eq(rr.State, JobState.Succeeded, "retry"); Eq(e.Mock.VoucherCount("Demo Co"), 2, "vouchers"); });
