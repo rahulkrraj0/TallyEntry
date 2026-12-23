@@ -255,7 +255,7 @@ public static class TallyXmlBuilder
         else if (s.Kind == "stock_item" && action == "Create")
             message.Add(new XElement("PARENT",
                 string.IsNullOrWhiteSpace(s.Parent) || string.Equals(s.Parent.Trim(), "Primary", StringComparison.OrdinalIgnoreCase)
-                    ? "Primary"
+                    ? ""
                     : s.Parent));
         else if (s.Parent != null && !(s.Kind is "stock_group" or "stock_item" && action == "Create" && (string.IsNullOrWhiteSpace(s.Parent) || string.Equals(s.Parent.Trim(), "Primary", StringComparison.OrdinalIgnoreCase))))
             message.Add(new XElement("PARENT", s.Parent));
@@ -264,7 +264,7 @@ public static class TallyXmlBuilder
         {
             if (!string.IsNullOrWhiteSpace(s.ProductCode)) message.Add(new XElement("PARTNO", s.ProductCode));
             if (s.Unit != null) message.Add(new XElement("BASEUNITS", s.Unit));
-            if (s.OpeningBalance != null)
+            if (s.OpeningBalance != null && (action != "Create" || s.OpeningBalance.Value != 0m))
             {
                 var quantity = s.OpeningBalance.Value.ToString(CultureInfo.InvariantCulture);
                 message.Add(new XElement("OPENINGBALANCE", s.Unit is { Length: > 0 } ? $"{quantity} {s.Unit}" : quantity));
@@ -554,8 +554,8 @@ public static class TallyXmlBuilder
                      ", LEDGERENTRIES.LEDGERNAME, LEDGERENTRIES.AMOUNT, LEDGERENTRIES.ISDEEMEDPOSITIVE";
             if (!q.LedgerStatement)
                 fetch += ", ALLLEDGERENTRIES.BILLALLOCATIONS.NAME, ALLLEDGERENTRIES.BILLALLOCATIONS.BILLTYPE, ALLLEDGERENTRIES.BILLALLOCATIONS.AMOUNT" +
-                         ", ALLINVENTORYENTRIES.STOCKITEMNAME, ALLINVENTORYENTRIES.ISDEEMEDPOSITIVE, ALLINVENTORYENTRIES.BILLEDQTY, ALLINVENTORYENTRIES.RATE, ALLINVENTORYENTRIES.AMOUNT, ALLINVENTORYENTRIES.BATCHALLOCATIONS.GODOWNNAME, ALLINVENTORYENTRIES.BATCHALLOCATIONS.BATCHNAME, ALLINVENTORYENTRIES.BATCHALLOCATIONS.BILLEDQTY, ALLINVENTORYENTRIES.BATCHALLOCATIONS.ACTUALQTY, ALLINVENTORYENTRIES.BATCHALLOCATIONS.AMOUNT" +
-                         ", INVENTORYENTRIES.STOCKITEMNAME, INVENTORYENTRIES.ISDEEMEDPOSITIVE, INVENTORYENTRIES.BILLEDQTY, INVENTORYENTRIES.RATE, INVENTORYENTRIES.AMOUNT, INVENTORYENTRIES.BATCHALLOCATIONS.GODOWNNAME, INVENTORYENTRIES.BATCHALLOCATIONS.BATCHNAME, INVENTORYENTRIES.BATCHALLOCATIONS.BILLEDQTY, INVENTORYENTRIES.BATCHALLOCATIONS.ACTUALQTY, INVENTORYENTRIES.BATCHALLOCATIONS.AMOUNT";
+                         ", ALLINVENTORYENTRIES.STOCKITEMNAME, ALLINVENTORYENTRIES.ISDEEMEDPOSITIVE, ALLINVENTORYENTRIES.BILLEDQTY, ALLINVENTORYENTRIES.RATE, ALLINVENTORYENTRIES.AMOUNT, ALLINVENTORYENTRIES.ACCOUNTINGALLOCATIONS.LEDGERNAME, ALLINVENTORYENTRIES.ACCOUNTINGALLOCATIONS.AMOUNT, ALLINVENTORYENTRIES.ACCOUNTINGALLOCATIONS.ISDEEMEDPOSITIVE, ALLINVENTORYENTRIES.BATCHALLOCATIONS.GODOWNNAME, ALLINVENTORYENTRIES.BATCHALLOCATIONS.BATCHNAME, ALLINVENTORYENTRIES.BATCHALLOCATIONS.BILLEDQTY, ALLINVENTORYENTRIES.BATCHALLOCATIONS.ACTUALQTY, ALLINVENTORYENTRIES.BATCHALLOCATIONS.AMOUNT" +
+                         ", INVENTORYENTRIES.STOCKITEMNAME, INVENTORYENTRIES.ISDEEMEDPOSITIVE, INVENTORYENTRIES.BILLEDQTY, INVENTORYENTRIES.RATE, INVENTORYENTRIES.AMOUNT, INVENTORYENTRIES.ACCOUNTINGALLOCATIONS.LEDGERNAME, INVENTORYENTRIES.ACCOUNTINGALLOCATIONS.AMOUNT, INVENTORYENTRIES.ACCOUNTINGALLOCATIONS.ISDEEMEDPOSITIVE, INVENTORYENTRIES.BATCHALLOCATIONS.GODOWNNAME, INVENTORYENTRIES.BATCHALLOCATIONS.BATCHNAME, INVENTORYENTRIES.BATCHALLOCATIONS.BILLEDQTY, INVENTORYENTRIES.BATCHALLOCATIONS.ACTUALQTY, INVENTORYENTRIES.BATCHALLOCATIONS.AMOUNT";
         }
         else if (q.IncludeFilterLines)
         {
@@ -778,6 +778,7 @@ public static class TallyResponseParser
                     allocations.Count > 0,
                     allocations));
             }
+            var debitTotal = entries.Where(x => x.IsDebit).Sum(x => x.Amount);
             if (inventoryAccountingTotals.Count > 0)
             {
                 var adjustedEntries = new List<VoucherEntry>();
@@ -850,7 +851,7 @@ public static class TallyResponseParser
             return new VoucherDetail(F(e, "GUID"), F(e, "MASTERID"), F(e, "VCHTYPE", "VOUCHERTYPENAME"), F(e, "NUMBER", "VOUCHERNUMBER"),
                 IsoDate(F(e, "DATE")), F(e, "REFERENCE"), F(e, "PARTYLEDGERNAME"), F(e, "NARRATION"),
                 Yes(F(e, "CANCELLED", "ISCANCELLED")), Yes(F(e, "ISOPTIONAL")), entries, stock,
-                Total: entries.Count == 0 ? total : null, RemoteId: F(e, "REMOTEID"));
+                Total: entries.Count == 0 ? total : (inventoryAccountingTotals.Count > 0 ? debitTotal : null), RemoteId: F(e, "REMOTEID"));
         }).ToList();
 }
 

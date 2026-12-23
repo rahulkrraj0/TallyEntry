@@ -54,6 +54,7 @@ export function VoucherDetailDialog({
       <Dialog
         open={open}
         onClose={onClose}
+        className="max-w-3xl"
         title={v ? `${v.voucher_type} #${v.number || "(no number)"}` : "Voucher details"}
       >
         {detail.isPending ? (
@@ -139,6 +140,9 @@ export function VoucherDetailDialog({
                       <tr>
                         <th className="px-3 py-2 font-medium">Stock Item</th>
                         <th className="px-3 py-2 font-medium">Godown</th>
+                        {v.inventory.some((inv) => Boolean(inv.accounting_ledger)) ? (
+                          <th className="px-3 py-2 font-medium">Accounting ledger</th>
+                        ) : null}
                         <th className="num px-3 py-2 text-right font-medium">Qty</th>
                         <th className="px-3 py-2 font-medium">Unit</th>
                         <th className="num px-3 py-2 text-right font-medium">Rate</th>
@@ -151,6 +155,9 @@ export function VoucherDetailDialog({
                         <tr key={i}>
                           <td className="px-3 py-2">{inv.stock_item}</td>
                           <td className="px-3 py-2">{inv.godown || "—"}</td>
+                          {v.inventory.some((row) => Boolean(row.accounting_ledger)) ? (
+                            <td className="px-3 py-2">{inv.accounting_ledger || "—"}</td>
+                          ) : null}
                           <td className="num px-3 py-2 text-right">{inv.quantity}</td>
                           <td className="px-3 py-2">{inv.unit || "—"}</td>
                           <td className="num px-3 py-2 text-right">{inv.rate}</td>

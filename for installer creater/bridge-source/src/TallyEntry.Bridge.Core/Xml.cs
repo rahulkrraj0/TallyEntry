@@ -246,7 +246,7 @@ public static class TallyXmlBuilder
         else if (s.Kind == "stock_item" && action == "Create")
             message.Add(new XElement("PARENT",
                 string.IsNullOrWhiteSpace(s.Parent) || string.Equals(s.Parent.Trim(), "Primary", StringComparison.OrdinalIgnoreCase)
-                    ? "Primary"
+                    ? ""
                     : s.Parent));
         else if (s.Parent != null && !(s.Kind == "stock_group" && action == "Create" && string.IsNullOrWhiteSpace(s.Parent)))
             message.Add(new XElement("PARENT", s.Parent));
@@ -255,7 +255,7 @@ public static class TallyXmlBuilder
         {
             if (!string.IsNullOrWhiteSpace(s.ProductCode)) message.Add(new XElement("PARTNO", s.ProductCode));
             if (s.Unit != null) message.Add(new XElement("BASEUNITS", s.Unit));
-            if (s.OpeningBalance != null)
+            if (s.OpeningBalance != null && (action != "Create" || s.OpeningBalance.Value != 0m))
             {
                 var quantity = s.OpeningBalance.Value.ToString(CultureInfo.InvariantCulture);
                 message.Add(new XElement("OPENINGBALANCE", s.Unit is { Length: > 0 } ? $"{quantity} {s.Unit}" : quantity));

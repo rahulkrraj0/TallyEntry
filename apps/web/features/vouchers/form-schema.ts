@@ -39,9 +39,16 @@ export const voucherFormSchema = z
     supplier_reference: z.string().trim().optional(),
     narration: z.string().trim().optional(),
     auto_number: z.boolean(),
-    lines: z.array(voucherLineSchema).min(2, "At least two line items are required"),
+    lines: z.array(voucherLineSchema).min(1, "At least one ledger line is required"),
     inventory: z.array(inventoryLineSchema).default([]),
   })
+  .refine(
+    (v) => v.lines.length + v.inventory.filter((line) => Boolean(line.accounting_ledger?.trim())).length >= 2,
+    {
+      message: "At least two accounting lines are required (add another ledger line or map a stock item to an accounting ledger)",
+      path: ["lines"],
+    },
+  )
   .refine(
     (v) => {
       let dr = 0;

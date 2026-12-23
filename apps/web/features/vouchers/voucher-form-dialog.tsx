@@ -79,6 +79,20 @@ function BillAllocationFields({
   );
 }
 
+/** Pick a sensible default accounting ledger for a newly added stock item line. */
+function defaultInventoryAccountingLedger(ledgers: string[], direction: "in" | "out"): string {
+  const preferred =
+    direction === "in"
+      ? ["purchase account", "purchase accounts", "purchase"]
+      : ["sales account", "sales accounts", "sales"];
+  for (const name of preferred) {
+    const exact = ledgers.find((ledger) => ledger.trim().toLowerCase() === name);
+    if (exact) return exact;
+  }
+  const keyword = direction === "in" ? "purchase" : "sales";
+  return ledgers.find((ledger) => ledger.toLowerCase().includes(keyword)) ?? "";
+}
+
 /** Map URL path segments to their default voucher type. */
 const FAMILY_DEFAULTS: Record<string, string> = {
   sales: "Sales",
@@ -215,6 +229,9 @@ export function VoucherFormDialog({
     sum + (line.accounting_ledger?.trim() && line.direction === "in" ? Number(line.amount) || 0 : 0), 0);
   const inventoryCrTotal = inventory.reduce((sum, line) =>
     sum + (line.accounting_ledger?.trim() && line.direction === "out" ? Number(line.amount) || 0 : 0), 0);
+  const unmappedInventoryTotal = inventory.reduce((sum, line) =>
+    sum + (!line.accounting_ledger?.trim() ? Number(line.amount) || 0 : 0), 0);
+  const hasMappedInventory = inventory.some((line) => Boolean(line.accounting_ledger?.trim()));
   const drTotal = lines.reduce((s, l) => s + (l.is_debit ? Number(l.amount) || 0 : 0), 0) + inventoryDrTotal;
   const crTotal = lines.reduce((s, l) => s + (!l.is_debit ? Number(l.amount) || 0 : 0), 0) + inventoryCrTotal;
   const balanced = Math.abs(drTotal - crTotal) < 0.0001;
@@ -242,6 +259,7 @@ export function VoucherFormDialog({
     <Dialog
       open={open}
       onClose={onClose}
+      className="max-w-3xl"
       title={voucher ? `Edit ${voucher.voucher_type} #${voucher.number}` : defaultType ? `New ${defaultType} voucher` : "New voucher"}
       description={voucher ? "Updates this voucher's accounting and inventory lines in Tally." : "Creates a voucher in Tally through the connector."}
     >
@@ -361,7 +379,7 @@ export function VoucherFormDialog({
                         <option value="true">Dr</option>
                         <option value="false">Cr</option>
                       </select>
-                      {fields.length > 2 ? (
+                      {fields.length > 2 || (fields.length > 1 && hasMappedInventory) ? (
                         <Button type="button" variant="ghost" size="icon" onClick={() => remove(index)} title="Remove line">
                           <Trash2 className="size-3.5 text-muted-foreground" />
                         </Button>
@@ -375,10 +393,17 @@ export function VoucherFormDialog({
           </div>
 
           {/* Balance indicator */}
-          <div className={`flex justify-between rounded-md border px-3 py-2 text-xs ${balanced ? "border-green-500/30 bg-green-50 text-green-700 dark:bg-green-900/10 dark:text-green-400" : "border-destructive/30 bg-destructive/5 text-destructive"}`}>
-            <span>Dr: {drTotal.toFixed(2)}</span>
-            <span>Cr: {crTotal.toFixed(2)}</span>
-            <span>{balanced ? "✓ Balanced" : `Difference: ${Math.abs(drTotal - crTotal).toFixed(2)}`}</span>
+          <div className={`space-y-1 rounded-md border px-3 py-2 text-xs ${balanced ? "border-green-500/30 bg-green-50 text-green-700 dark:bg-green-900/10 dark:text-green-400" : "border-destructive/30 bg-destructive/5 text-destructive"}`}>
+            <div className="flex flex-wrap justify-between gap-2">
+              <span>Dr: {drTotal.toFixed(2)}{inventoryDrTotal > 0 ? ` (incl. stock ${inventoryDrTotal.toFixed(2)})` : ""}</span>
+              <span>Cr: {crTotal.toFixed(2)}{inventoryCrTotal > 0 ? ` (incl. stock ${inventoryCrTotal.toFixed(2)})` : ""}</span>
+              <span>{balanced ? "✓ Balanced" : `Difference: ${Math.abs(drTotal - crTotal).toFixed(2)}`}</span>
+            </div>
+            {unmappedInventoryTotal > 0 ? (
+              <p className="text-amber-700 dark:text-amber-400">
+                Stock value {unmappedInventoryTotal.toFixed(2)} is not counted in the balance until an accounting ledger is selected on each stock item.
+              </p>
+            ) : null}
           </div>
         </div>
 
@@ -390,7 +415,14 @@ export function VoucherFormDialog({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => inventoryFields.append({ ...EMPTY_INVENTORY_LINE, direction: isPurchaseVoucher ? "in" : "out" })}
+              onClick={() => {
+                const direction = isPurchaseVoucher ? "in" : "out";
+                inventoryFields.append({
+                  ...EMPTY_INVENTORY_LINE,
+                  direction,
+                  accounting_ledger: defaultInventoryAccountingLedger(ledgers, direction),
+                });
+              }}
             >
               <Plus className="mr-1 size-3" /> Add stock item
             </Button>

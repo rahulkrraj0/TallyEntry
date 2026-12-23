@@ -301,15 +301,21 @@ await T("Inventory vouchers use the invoice view and preserve their date", async
 });
 await T("Invoice XML puts party ledger first before CGST/SGST and allows optional stock group", async () =>
 {
-    var stockItem = new MasterMutationSpec("stock_item", Name: "BABY SUIT", Parent: "", Unit: "Pcs", Category: "");
+    var stockItem = new MasterMutationSpec("stock_item", Name: "BABY SUIT", Parent: "", Unit: "Pcs", Category: "", OpeningBalance: 0m, OpeningRate: 0m);
     Validators.Master(stockItem, create: true);
     var stockDoc = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", stockItem)).Descendants("STOCKITEM").Single();
-    Eq(stockDoc.Element("PARENT")?.Value, "Primary", "an unselected stock group must use Tally's Primary group");
+    Eq(stockDoc.Element("PARENT")?.Value, "", "an unselected stock group must send empty PARENT for TallyPrime");
     Is(stockDoc.Element("CATEGORY") is null, "optional stock category omits CATEGORY");
+    Is(stockDoc.Element("OPENINGBALANCE") is null, "zero opening balance on create omits OPENINGBALANCE");
+    Is(stockDoc.Element("OPENINGVALUE") is null, "zero opening balance on create omits OPENINGVALUE");
+    Is(stockDoc.Element("OPENINGRATE") is null, "zero opening balance on create omits OPENINGRATE");
     Eq(stockDoc.Element("BASEUNITS")?.Value, "Pcs", "base unit");
     var explicitPrimary = stockItem with { Name = "ANOTHER ITEM", Parent = "Primary" };
     var primaryDoc = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", explicitPrimary)).Descendants("STOCKITEM").Single();
-    Eq(primaryDoc.Element("PARENT")?.Value, "Primary", "an explicit Primary parent must be preserved");
+    Eq(primaryDoc.Element("PARENT")?.Value, "", "an explicit Primary parent must send empty PARENT for TallyPrime");
+    var fetchXml = TallyXmlBuilder.VoucherDetails("Demo Co", new VoucherListQuery(new DateOnly(2026, 11, 1), new DateOnly(2026, 11, 30), IncludeEntries: true));
+    Is(fetchXml.Contains("ALLINVENTORYENTRIES.ACCOUNTINGALLOCATIONS.LEDGERNAME"), "voucher fetch must include ALLINVENTORYENTRIES accounting allocations");
+    Is(fetchXml.Contains("INVENTORYENTRIES.ACCOUNTINGALLOCATIONS.LEDGERNAME"), "voucher fetch must include INVENTORYENTRIES accounting allocations");
 
     var salesSpec = new VoucherSpec("Sales", new DateOnly(2026, 11, 23), "637", "Sales invoice 637",
         [
@@ -1203,6 +1209,30 @@ await T("Voucher detail separates inventory allocations from the remaining ledge
     Eq(voucher.Entries.Single(entry => entry.Ledger == "Sales Account").Amount, 100m, "unallocated sales ledger remainder");
     Eq(voucher.Inventory.Single().Amount, 400m, "allocated inventory value");
     Eq(voucher.Inventory.Single().AccountingLedger, "Sales Account", "allocated ledger mapping");
+    await Task.CompletedTask;
+});
+await T("Purchase voucher detail preserves full invoice total after subtracting inventory allocation", async () =>
+{
+    const string response = """
+        <ENVELOPE><BODY><DATA><COLLECTION><VOUCHER>
+          <GUID>purchase-allocation</GUID><VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME>
+          <VOUCHERNUMBER>P-636</VOUCHERNUMBER><DATE>20261122</DATE><AMOUNT>40081.00</AMOUNT>
+          <ALLLEDGERENTRIES.LIST><LEDGERNAME>Supplier</LEDGERNAME><AMOUNT>40081.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchase Account</LEDGERNAME><AMOUNT>-38172.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST><LEDGERNAME>Input CGST</LEDGERNAME><AMOUNT>-954.30</AMOUNT></ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST><LEDGERNAME>Input SGST</LEDGERNAME><AMOUNT>-954.30</AMOUNT></ALLLEDGERENTRIES.LIST>
+          <ALLLEDGERENTRIES.LIST><LEDGERNAME>Round Off</LEDGERNAME><AMOUNT>-0.40</AMOUNT></ALLLEDGERENTRIES.LIST>
+          <ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>BABY SUIT</STOCKITEMNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+            <BILLEDQTY>154 Pcs</BILLEDQTY><RATE>247.87/Pcs</RATE><AMOUNT>-38172.00</AMOUNT>
+            <ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>Purchase Account</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+              <AMOUNT>-38172.00</AMOUNT></ACCOUNTINGALLOCATIONS.LIST>
+          </ALLINVENTORYENTRIES.LIST>
+        </VOUCHER></COLLECTION></DATA></BODY></ENVELOPE>
+        """;
+    var voucher = TallyResponseParser.ParseVoucherDetails(response).Single();
+    Eq(voucher.Amount, 40081m, "purchase total must include mapped inventory amount");
+    Is(voucher.Entries.All(entry => entry.Ledger != "Purchase Account"), "purchase accounting allocation stays on stock line");
+    Eq(voucher.Inventory.Single().AccountingLedger, "Purchase Account", "purchase inventory accounting ledger");
     await Task.CompletedTask;
 });
 await T("Vouchers: filter by type / ledger / stock item / guid / period, ordered, paged, and lines dropped unless asked for", async () => {

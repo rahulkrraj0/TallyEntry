@@ -127,4 +127,26 @@ describe("inventory accounting allocations", () => {
     });
     assert.equal(result.success, false);
   });
+
+  it("allows a single party ledger line when stock items carry the offsetting accounting ledger", () => {
+    const values = voucherFormSchema.parse({
+      ...sales,
+      lines: [{ ledger: "Cash", amount: "400.00", is_debit: true, is_party: true, bill_ref: "" }],
+    });
+    const body = createBody(values) as {
+      lines: Array<{ ledger: string; amount: string }>;
+      inventory: Array<{ accounting_ledger?: string }>;
+    };
+    assert.equal(body.lines.length, 1);
+    assert.equal(body.inventory[0]?.accounting_ledger, "Sales Acc");
+  });
+
+  it("rejects a single ledger line when no stock item is mapped to an accounting ledger", () => {
+    const result = voucherFormSchema.safeParse({
+      ...sales,
+      lines: [{ ledger: "Cash", amount: "400.00", is_debit: true, is_party: true, bill_ref: "" }],
+      inventory: [{ ...sales.inventory[0], accounting_ledger: "" }],
+    });
+    assert.equal(result.success, false);
+  });
 });

@@ -143,13 +143,16 @@ class VoucherCreate(BaseModel):
     supplier_reference: str | None = Field(default=None, min_length=1, max_length=255, description="Seller's invoice/reference number for a purchase voucher")
     narration: str = Field(default="", max_length=2000)
     auto_number: bool = False
-    lines: list[VoucherLineIn] = Field(min_length=2, max_length=200)
+    lines: list[VoucherLineIn] = Field(min_length=1, max_length=200)
     inventory: list[VoucherInventoryLineIn] | None = Field(default=None, max_length=200)
 
     @model_validator(mode="after")
     def _balanced(self):
         if self.auto_number and self.voucher_number:
             raise ValueError("Turn off Tally auto-numbering to enter your own voucher number")
+        mapped_inventory_count = sum(1 for line in (self.inventory or []) if line.accounting_ledger)
+        if len(self.lines) + mapped_inventory_count < 2:
+            raise ValueError("A voucher needs at least two accounting lines (ledger lines or stock items mapped to an accounting ledger)")
         debit = sum((l.amount for l in self.lines if l.is_debit), Decimal("0"))
         credit = sum((l.amount for l in self.lines if not l.is_debit), Decimal("0"))
         for line in self.inventory or []:
