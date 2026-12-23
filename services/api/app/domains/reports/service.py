@@ -205,9 +205,11 @@ def _counter_ledgers(entries: list[dict], ledger: str) -> str:
 def build_statement(
     ledger: str, group: str, opening_tally: Decimal, closing_tally: Decimal | None, vouchers: list[dict], period: s.Period
 ) -> s.StatementOut:
+    # Compute running balances chronologically (oldest first), then return newest entries on top.
+    chronological = sorted(vouchers, key=lambda v: (v.get("date") or "", v.get("number") or ""))
     running = -opening_tally                      # debit-positive
     lines, total_dr, total_cr = [], ZERO, ZERO
-    for v in vouchers:
+    for v in chronological:
         if v["cancelled"] or v["optional"]:       # neither affects any balance
             continue
         mine = [e for e in v["entries"] if e["ledger"].lower() == ledger.lower()]
@@ -224,6 +226,7 @@ def build_statement(
                 balance=balance_from_dr_positive(running),
             )
         )
+    lines.reverse()
     tally_closing = balance_from_tally(closing_tally) if closing_tally is not None else None
     return s.StatementOut(
         ledger=ledger, group=group, period=period, opening=balance_from_tally(opening_tally), lines=lines,

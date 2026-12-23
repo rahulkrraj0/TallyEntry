@@ -221,7 +221,12 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
             if (q.Ledger != null) f = f.Where(v => v.Entries.Any(e => Eq(e.Ledger, q.Ledger)) || Eq(v.Party, q.Ledger));
             if (q.StockItem != null) f = f.Where(v => v.Inventory.Any(i => Eq(i.StockItem, q.StockItem)));
             if (q.Guid != null) f = f.Where(v => Eq(v.Guid, q.Guid));
-            ordered = f.OrderBy(v => v.Date, StringComparer.Ordinal).ThenBy(v => v.Number, StringComparer.OrdinalIgnoreCase).ToList();
+            ordered = f
+                .OrderByDescending(v => v.Date, StringComparer.Ordinal)
+                .ThenByDescending(v => VoucherOrderNumber(v.Number))
+                .ThenByDescending(v => v.Number, StringComparer.OrdinalIgnoreCase)
+                .ThenByDescending(v => VoucherOrderNumber(v.MasterId))
+                .ToList();
             if (cacheKey != null) StoreLedgerStatement(cacheKey, ordered);
         }
 
@@ -230,6 +235,14 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
         if (cacheKey != null && offset + page.Count >= ordered.Count)
             _ledgerStatementSnapshots.TryRemove(cacheKey, out _);
         return new VoucherPage(page, ordered.Count, limit, offset);
+    }
+
+    private static long VoucherOrderNumber(string? raw)
+    {
+        var trimmed = (raw ?? "").Trim();
+        if (long.TryParse(trimmed, out var n)) return n;
+        var match = System.Text.RegularExpressions.Regex.Match(trimmed, @"(\d+)$");
+        return match.Success && long.TryParse(match.Groups[1].Value, out var tail) ? tail : -1L;
     }
 
     private static string LedgerStatementKey(string companyGuid, VoucherListQuery q) =>

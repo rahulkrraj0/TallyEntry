@@ -1302,7 +1302,7 @@ await T("Vouchers: filter by type / ledger / stock item / guid / period, ordered
         new(ledger, "", false, false, [(ledger, -100m), ("Sales Account", 100m)], item == "" ? null : [(item, "Main", "1 Nos", "100/Nos", 100m, false)]));
     Seed("Sales", "S-2", "20261110", "ABC Traders", "Widget"); var g1 = Seed("Sales", "S-1", "20261101", "ABC Traders", ""); Seed("Receipt", "R-1", "20261120", "Cash", ""); Seed("Sales", "S-3", "20261115", "ABC Traders", "Gadget");
     var all = await q.ListVouchersAsync(Env.Co.Guid, new(null, null), 100, 0, ct);
-    Eq(string.Join(",", all.Vouchers.Select(v => v.Number)), "S-1,S-2,S-3,R-1", "ordered by date"); Is(all.Vouchers.All(v => v.Entries.Count == 0 && v.Inventory.Count == 0), "lines dropped when not requested");
+    Eq(string.Join(",", all.Vouchers.Select(v => v.Number)), "R-1,S-3,S-2,S-1", "ordered newest first"); Is(all.Vouchers.All(v => v.Entries.Count == 0 && v.Inventory.Count == 0), "lines dropped when not requested");
     Is(all.Vouchers.All(v => v.Amount == 100m), "but the voucher amount survives (a daybook of zeros would be useless)");
     var summaryFetch = XDocument.Parse(e.Mock.LastExportBody!).Descendants("FETCH").Single().Value;
     Is(!summaryFetch.Contains("LEDGERENTRIES") && !summaryFetch.Contains("INVENTORYENTRIES") &&
@@ -1316,8 +1316,8 @@ await T("Vouchers: filter by type / ledger / stock item / guid / period, ordered
     Eq((await q.ListVouchersAsync(Env.Co.Guid, new(null, null, StockItem: "Gadget"), 100, 0, ct)).Vouchers.Single().Number, "S-3", "stock item filter");
     Eq((await q.ListVouchersAsync(Env.Co.Guid, new(null, null, Guid: g1), 100, 0, ct)).Vouchers.Single().Number, "S-1", "guid filter (mock ignores it: matched client-side)");
     Is(e.Mock.LastExportBody!.Contains("TEGuidMatch"), "guid filter is also offered to Tally");
-    var win = await q.ListVouchersAsync(Env.Co.Guid, new(new DateOnly(2026, 11, 5), new DateOnly(2026, 11, 16)), 100, 0, ct); Eq(string.Join(",", win.Vouchers.Select(v => v.Number)), "S-2,S-3", "period");
-    var p2 = await q.ListVouchersAsync(Env.Co.Guid, new(null, null), 2, 2, ct); Eq(p2.Total, 4, "total ignores paging"); Eq(string.Join(",", p2.Vouchers.Select(v => v.Number)), "S-3,R-1", "page 2");
+    var win = await q.ListVouchersAsync(Env.Co.Guid, new(new DateOnly(2026, 11, 5), new DateOnly(2026, 11, 16)), 100, 0, ct); Eq(string.Join(",", win.Vouchers.Select(v => v.Number)), "S-3,S-2", "period");
+    var p2 = await q.ListVouchersAsync(Env.Co.Guid, new(null, null), 2, 2, ct); Eq(p2.Total, 4, "total ignores paging"); Eq(string.Join(",", p2.Vouchers.Select(v => v.Number)), "S-2,S-1", "page 2");
     Eq((await q.ListVouchersAsync(Env.Co.Guid, new(null, null), 100000, 0, ct)).Limit, 500, "limit capped");
     await Throws<ValidationException>(() => q.ListVouchersAsync(Env.Co.Guid, new(null, null), 10, -1, ct), "QUERY_INVALID"); });
 await T("Ledger statement pages reuse one filtered Tally export", async () => {
@@ -1333,7 +1333,7 @@ await T("Ledger statement pages reuse one filtered Tally export", async () => {
     var beforeSecond = e.Mock.TotalRequests;
     var second = await q.ListVouchersAsync(Env.Co.Guid, query, 2, 2, ct);
     Eq(second.Total, 3, "total retained across pages");
-    Eq(second.Vouchers.Single().Number, "S-3", "second page contents");
+    Eq(second.Vouchers.Single().Number, "S-1", "second page contents");
     Eq(e.Mock.TotalRequests - beforeSecond, 1, "only company check on cached page");
 });
 await T("Voucher summaries fall back to lines when Tally omits the summary amount", async () => {

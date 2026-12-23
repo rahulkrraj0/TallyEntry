@@ -57,7 +57,7 @@ class LedgerService:
 
     @staticmethod
     async def _mutate(ctx: CompanyContext, action: str, payload: dict[str, Any]) -> SyncJob:
-        return await run_command_job(
+        job = await run_command_job(
             ctx.session,
             user=ctx.user,
             connector_id=ctx.connector_id,
@@ -65,6 +65,11 @@ class LedgerService:
             action=action,
             payload=payload,
         )
+        if job.status in ("SUCCEEDED", "UNCERTAIN"):
+            from app.domains.documents.service import invalidate_tally_masters_cache
+
+            invalidate_tally_masters_cache(ctx.company.id, "ledger")
+        return job
 
 
 ledger_service = LedgerService()

@@ -146,7 +146,10 @@ public sealed class JobProcessor(IJobStore store, AdapterFactory factory, TrustP
         }
     }
 
-    public async Task<BridgeJob> ProcessAsync(BridgeJob incoming, CancellationToken ct)
+    public Task<BridgeJob> ProcessAsync(BridgeJob incoming, CancellationToken ct) =>
+        ProcessAsync(incoming, null, ct);
+
+    public async Task<BridgeJob> ProcessAsync(BridgeJob incoming, (ITallyProtocolAdapter Adapter, ConnectionInfo Info)? preResolved, CancellationToken ct)
     {
         var gate = _keyLocks.GetOrAdd(incoming.IdempotencyKey, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
@@ -163,8 +166,8 @@ public sealed class JobProcessor(IJobStore store, AdapterFactory factory, TrustP
                 case JobState.Uncertain: return await ReconcileAsync(job, ct);
                 case JobState.Processing: Move(job, JobState.Uncertain, "found in Processing"); return await ReconcileAsync(job, ct);
                 case JobState.Accepted or JobState.Dispatched:
-                    Move(job, JobState.Queued, "redelivered; nothing was sent yet"); return await ExecuteAsync(job, ct);
-                default: return await ExecuteAsync(job, ct);
+                    Move(job, JobState.Queued, "redelivered; nothing was sent yet"); return await ExecuteAsync(job, ct, preResolved);
+                default: return await ExecuteAsync(job, ct, preResolved);
             }
         }
         finally { gate.Release(); }
@@ -198,7 +201,7 @@ public sealed class JobProcessor(IJobStore store, AdapterFactory factory, TrustP
         return j;
     }
 
-    private async Task<BridgeJob> ExecuteAsync(BridgeJob job, CancellationToken ct)
+    private async Task<BridgeJob> ExecuteAsync(BridgeJob job, CancellationToken ct, (ITallyProtocolAdapter Adapter, ConnectionInfo Info)? preResolved = null)
     {
         job.Attempts++; job.ErrorCode = null; job.ErrorMessage = null;
         Move(job, JobState.Accepted);
@@ -230,7 +233,7 @@ public sealed class JobProcessor(IJobStore store, AdapterFactory factory, TrustP
         {
             try
             {
-                (adapter, info) = await factory.ResolveAsync(ep, ct);
+                (adapter, info) = preResolved is { } r && r.Info.Endpoint == ep ? r : await factory.ResolveAsync(ep, ct);
                 EnsureCompany(info, job);
                 if (job.Operation is JobOperation.CreateLedger or JobOperation.UpdateLedger)
                 {

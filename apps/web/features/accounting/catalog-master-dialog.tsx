@@ -118,6 +118,8 @@ export function CatalogMasterDialog({
   const parents = useQuery({
     queryKey: ["companies", companyId, parentEndpoint ?? "no-parent"],
     enabled: open && parentEndpoint !== null,
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
     queryFn: ({ signal }) => apiRequest(
       `/companies/${companyId}/${parentEndpoint}?limit=1000`,
       z.object({ items: z.array(z.object({ name: z.string() })) }),
@@ -127,6 +129,8 @@ export function CatalogMasterDialog({
   const units = useQuery({
     queryKey: ["companies", companyId, "units"],
     enabled: open && (endpoint === "stock-items" || endpoint === "units"),
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
     queryFn: ({ signal }) => apiRequest(
       `/companies/${companyId}/units?limit=1000`,
       z.object({ items: z.array(z.object({ name: z.string(), original_name: z.string().optional() })) }),
@@ -136,6 +140,8 @@ export function CatalogMasterDialog({
   const categories = useQuery({
     queryKey: ["companies", companyId, endpoint === "stock-items" ? "stock-categories" : "cost-categories"],
     enabled: open && (endpoint === "cost-centres" || endpoint === "stock-items"),
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
     queryFn: ({ signal }) => apiRequest(
       `/companies/${companyId}/${endpoint === "stock-items" ? "stock-categories" : "cost-categories"}?limit=1000`,
       z.object({ items: z.array(z.object({ name: z.string() })) }),

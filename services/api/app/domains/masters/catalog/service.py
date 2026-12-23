@@ -182,8 +182,8 @@ def _base(ctx: CompanyContext) -> dict[str, Any]:
     return {"tally_company_guid": ctx.company.tally_guid, "tally_company_name": ctx.company.name}
 
 
-async def _mutate(ctx: CompanyContext, action: str, payload: dict[str, Any]) -> SyncJob:
-    return await run_command_job(
+async def _mutate(ctx: CompanyContext, action: str, payload: dict[str, Any], segment: str | None = None) -> SyncJob:
+    job = await run_command_job(
         ctx.session,
         user=ctx.user,
         connector_id=ctx.connector_id,
@@ -191,6 +191,12 @@ async def _mutate(ctx: CompanyContext, action: str, payload: dict[str, Any]) -> 
         action=action,
         payload=payload,
     )
+    if job.status in ("SUCCEEDED", "UNCERTAIN"):
+        from app.domains.documents.service import invalidate_tally_masters_cache
+
+        kind = CATALOG[segment][0] if segment in CATALOG else None
+        invalidate_tally_masters_cache(ctx.company.id, kind)
+    return job
 
 
 async def create_master(ctx: CompanyContext, segment: str, data: dict[str, Any]) -> SyncJob:
@@ -200,18 +206,18 @@ async def create_master(ctx: CompanyContext, segment: str, data: dict[str, Any])
         act = SEGMENT_ACTIONS[segment][0]
     else:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Mutations not supported for {segment}")
-    return await _mutate(ctx, act, {**_base(ctx), **data})
+    return await _mutate(ctx, act, {**_base(ctx), **data}, segment=segment)
 
 
 async def update_master(ctx: CompanyContext, segment: str, target_name: str, data: dict[str, Any]) -> SyncJob:
     if segment not in SEGMENT_ACTIONS:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Mutations not supported for {segment}")
     act = SEGMENT_ACTIONS[segment][1]
-    return await _mutate(ctx, act, {**_base(ctx), "target_name": target_name, **data})
+    return await _mutate(ctx, act, {**_base(ctx), "target_name": target_name, **data}, segment=segment)
 
 
 async def delete_master(ctx: CompanyContext, segment: str, target_name: str) -> SyncJob:
     if segment not in SEGMENT_ACTIONS:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Mutations not supported for {segment}")
     act = SEGMENT_ACTIONS[segment][2]
-    return await _mutate(ctx, act, {**_base(ctx), "target_name": target_name})
+    return await _mutate(ctx, act, {**_base(ctx), "target_name": target_name}, segment=segment)

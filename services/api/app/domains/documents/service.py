@@ -1,6 +1,7 @@
 """Document Center: stored files, voucher imports from XML / Excel / CSV / text PDFs, and report exports."""
 
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -473,24 +474,48 @@ def _apply_voucher_type_mappings(vouchers: list[parsers.Draft], mappings: dict[s
         draft.voucher_type = by_source.get(draft.voucher_type.strip().casefold(), draft.voucher_type)
 
 
+_TALLY_MASTERS_CACHE_TTL_SECONDS = 30.0
+_tally_masters_cache: dict[tuple[str, str], tuple[float, list[dict[str, str]]]] = {}
+
+
+def invalidate_tally_masters_cache(company_id: str | uuid.UUID, kind: str | None = None) -> None:
+    key_prefix = str(company_id)
+    if kind is None:
+        for k in [k for k in _tally_masters_cache if k[0] == key_prefix]:
+            _tally_masters_cache.pop(k, None)
+    else:
+        _tally_masters_cache.pop((key_prefix, kind), None)
+
+
+async def _cached_fetch_masters(ctx: CompanyContext, kind: str) -> list[dict[str, str]]:
+    cache_key = (str(ctx.company.id), kind)
+    now = time.monotonic()
+    hit = _tally_masters_cache.get(cache_key)
+    if hit and (now - hit[0]) < _TALLY_MASTERS_CACHE_TTL_SECONDS:
+        return hit[1]
+    rows = await fetch_masters(ctx, kind)
+    _tally_masters_cache[cache_key] = (time.monotonic(), rows)
+    return rows
+
+
 async def _tally_names(
     ctx: CompanyContext, *, include_stock_items: bool = False
 ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str], dict[str, str]]:
     """(ledgers, voucher types, stock items, units, stock-item base units) keyed by casefolded name."""
-    ledgers = {r["name"].casefold(): r["name"] for r in await fetch_masters(ctx, "ledger")}
-    types = {r["name"].casefold(): r["name"] for r in await fetch_masters(ctx, "voucher_type")}
+    ledgers = {r["name"].casefold(): r["name"] for r in await _cached_fetch_masters(ctx, "ledger")}
+    types = {r["name"].casefold(): r["name"] for r in await _cached_fetch_masters(ctx, "voucher_type")}
     stock_items: dict[str, str] = {}
     stock_item_units: dict[str, str] = {}
     units: dict[str, str] = {}
     if include_stock_items:
-        stock_rows = await fetch_masters(ctx, "stock_item")
+        stock_rows = await _cached_fetch_masters(ctx, "stock_item")
         stock_items = {r["name"].casefold(): r["name"] for r in stock_rows}
         stock_item_units = {
             r["name"].casefold(): r.get("baseunits", "").strip()
             for r in stock_rows
             if r.get("baseunits", "").strip()
         }
-        units = {r["name"].casefold(): r["name"] for r in await fetch_masters(ctx, "unit")}
+        units = {r["name"].casefold(): r["name"] for r in await _cached_fetch_masters(ctx, "unit")}
     for builtin in FAMILIES.values():      # Tally's built-in types always exist; do not depend on how a given Tally lists them
         types.setdefault(builtin.casefold(), builtin)
     return ledgers, types, stock_items, units, stock_item_units

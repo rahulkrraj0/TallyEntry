@@ -183,6 +183,7 @@ public sealed class ConnectorAgent(ConnectorConfig config, ICloudTransport cloud
             n++;
             await Emit(new("job.accepted", env.Id, "accepted"), ct);
             var assign = config.Companies.FirstOrDefault(c => c.CompanyGuid == env.CompanyGuid);
+            (ITallyProtocolAdapter Adapter, ConnectionInfo Info)? preResolved = null;
             if (config.AutoDiscoverCompanies)
             {
                 assign = null;
@@ -190,11 +191,12 @@ public sealed class ConnectorAgent(ConnectorConfig config, ICloudTransport cloud
                 {
                     try
                     {
-                        var (_, info) = await factory.ResolveAsync(ep, ct);
-                        var live = info.Companies.FirstOrDefault(c => c.Guid == env.CompanyGuid);
+                        var resolved = await factory.ResolveAsync(ep, ct);
+                        var live = resolved.Info.Companies.FirstOrDefault(c => c.Guid == env.CompanyGuid);
                         if (live != null)
                         {
                             assign = new CompanyAssignment(live.Guid, live.Name, ep);
+                            preResolved = resolved;
                             break;
                         }
                     }
@@ -213,7 +215,7 @@ public sealed class ConnectorAgent(ConnectorConfig config, ICloudTransport cloud
                 Endpoint = assign.Endpoint, Ledger = env.Ledger, LedgerUpdate = env.LedgerUpdate, LedgerName = env.LedgerName,
                 Voucher = env.Voucher, VoucherType = env.VoucherType, VoucherGuid = env.VoucherGuid, Master = env.Master
             };
-            try { await Emit(ToEvent(await processor.ProcessAsync(job, ct), env.Id), ct); }
+            try { await Emit(ToEvent(await processor.ProcessAsync(job, preResolved, ct), env.Id), ct); }
             catch (BridgeException ex) { await Emit(new("job.failed", env.Id, "failed", ex.Code, ex.Message), ct); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {   // One bad job must not stop the batch. If a write may have been sent, say "uncertain", never "failed".

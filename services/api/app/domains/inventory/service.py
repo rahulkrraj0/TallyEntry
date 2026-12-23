@@ -87,6 +87,7 @@ async def movement_lines(
                     quantity=Decimal(i["quantity"]), rate=Decimal(i["rate"]), amount=Decimal(i["amount"]),
                 )
             )
+    lines.sort(key=lambda l: (l.date or date.min, l.voucher_number or ""), reverse=True)
     return lines
 
 

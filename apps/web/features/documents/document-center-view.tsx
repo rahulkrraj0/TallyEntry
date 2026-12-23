@@ -806,6 +806,8 @@ function ImportPreviewPanel({
   const voucherTypes = useQuery({
     queryKey: ["companies", masterCompanyId, "voucher-types"],
     enabled: Boolean(masterCompanyId) && checkTally,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
     queryFn: ({ signal }) => apiRequest(
       `/companies/${masterCompanyId}/voucher-types?limit=1000`,
       z.object({ items: z.array(z.object({ name: z.string() })) }),
@@ -815,6 +817,8 @@ function ImportPreviewPanel({
   const stockItems = useQuery({
     queryKey: ["companies", masterCompanyId, "stock-items"],
     enabled: Boolean(masterCompanyId) && (isEditingAnyVoucher || checkTally),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
     queryFn: ({ signal }) => apiRequest(
       `/companies/${masterCompanyId}/stock-items?limit=1000`,
       z.object({ items: z.array(z.object({ name: z.string(), unit: z.string().optional() })) }),
@@ -824,6 +828,8 @@ function ImportPreviewPanel({
   const units = useQuery({
     queryKey: ["companies", masterCompanyId, "units"],
     enabled: Boolean(masterCompanyId) && (isEditingAnyVoucher || checkTally),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
     queryFn: ({ signal }) => apiRequest(
       `/companies/${masterCompanyId}/units?limit=1000`,
       z.object({ items: z.array(z.object({ name: z.string(), original_name: z.string().optional() })) }),
@@ -957,12 +963,13 @@ function ImportPreviewPanel({
   function onMasterResult(result: MutationResult, what: string) {
     if (result.status === "SUCCEEDED") {
       setMasterFeedback(`${what} succeeded. Refreshing the Tally check.`);
+      void preview.refetch();
     } else if (result.status === "UNCERTAIN") {
       setMasterFeedback(`${what} has an uncertain result. Check Jobs & Activity before retrying.`);
+      void preview.refetch();
     } else {
       setMasterFeedback(`${what} failed: ${result.error ?? "Tally did not create the master."}`);
     }
-    void preview.refetch();
   }
 
   return (
