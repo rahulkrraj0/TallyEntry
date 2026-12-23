@@ -189,7 +189,8 @@ public static class CloudWire
                     Opt(m, "additional_unit"),
                     OptionalDecimal(m, "conversion"),
                     OptionalInt(m, "decimal_places"),
-                    Opt(m, "product_code"));
+                    Opt(m, "product_code"),
+                    Opt(m, "hsn_code"));
                 break;
         }
         return new JobEnvelope(id, key, op, guid, ledger, voucher, vType, vGuid, companyName, ledgerUpdate, ledgerName, master);

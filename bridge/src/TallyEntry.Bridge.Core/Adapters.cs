@@ -123,6 +123,8 @@ public abstract class TallyXmlAdapter(TallyHttpClient http, string name) : ITall
             if (mastersBefore.Any(master => string.Equals(master.GetValueOrDefault("name"), spec.Name, StringComparison.OrdinalIgnoreCase)))
                 throw new TallyRejectedException("TALLY_MASTER_ALREADY_EXISTS",
                     $"{kind.Kind.Replace('_', ' ')} '{spec.Name}' already exists. Select it from the list instead of creating it again.");
+            if (spec.Kind == "stock_item")
+                EnsureUniqueStockPartNo(mastersBefore, spec);
         }
         if (spec.Kind == "unit")
         {
@@ -187,8 +189,28 @@ public abstract class TallyXmlAdapter(TallyHttpClient http, string name) : ITall
     public async Task<ImportResult> UpdateMasterAsync(TallyEndpoint ep, string company, MasterMutationSpec spec, CancellationToken ct)
     {
         Validators.Master(spec, create: false);
+        if (spec.Kind == "stock_item" && !string.IsNullOrWhiteSpace(spec.ProductCode))
+        {
+            var existing = await ListMastersAsync(ep, company, MasterKinds.Find("stock_item")!, null, null, ct);
+            EnsureUniqueStockPartNo(existing, spec);
+        }
         var r = TallyResponseParser.ParseImport(await http.SendAsync(ep, TallyXmlBuilder.UpdateMaster(company, spec), ct));
         return Accept(r, altered: 1);
+    }
+
+    private static void EnsureUniqueStockPartNo(IReadOnlyList<IReadOnlyDictionary<string, string>> items, MasterMutationSpec spec)
+    {
+        if (string.IsNullOrWhiteSpace(spec.ProductCode)) return;
+        var partNo = spec.ProductCode.Trim();
+        var duplicate = items.FirstOrDefault(item =>
+            (string.IsNullOrWhiteSpace(spec.TargetName) ||
+             !string.Equals(item.GetValueOrDefault("name", "").Trim(), spec.TargetName.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+            (string.Equals(item.GetValueOrDefault("partno", "").Trim(), partNo, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(item.GetValueOrDefault("mailingname", "").Trim(), partNo, StringComparison.OrdinalIgnoreCase)));
+        if (duplicate is not null)
+            throw new TallyRejectedException(
+                "TALLY_STOCK_PARTNO_DUPLICATE",
+                $"Part number / product code '{partNo}' is already used by stock item '{duplicate.GetValueOrDefault("name", "")}' in Tally. Leave Product code blank, enter a unique code, or enter it in HSN code instead.");
     }
 
     public async Task<ImportResult> DeleteMasterAsync(TallyEndpoint ep, string company, MasterMutationSpec spec, CancellationToken ct)

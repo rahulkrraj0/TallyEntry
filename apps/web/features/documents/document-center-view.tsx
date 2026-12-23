@@ -46,7 +46,6 @@ import {
   type ImportVoucherEdit,
 } from "./api";
 import { findTallyUnit, type TallyUnitOption } from "./unit-matching";
-import { stockItemCodeFromInvoice } from "./stock-item-code";
 import { applyPartySelection, applySellerBuyerSelection, buildInvoicePartyOptions, counterpartyRoleLabel } from "./invoice-party";
 
 const DOCUMENTS_PAGE_SIZE = 50;
@@ -54,7 +53,7 @@ const DOCUMENTS_PAGE_SIZE = 50;
 type MissingMaster =
   | { kind: "ledger"; name: string; parentGroup: string }
   | { kind: "voucher-type"; name: string }
-  | { kind: "stock-item"; name: string; unit: string; productCode: string }
+  | { kind: "stock-item"; name: string; unit: string; productCode: string; hsnCode?: string }
   | { kind: "unit"; name: string };
 
 function suggestedLedgerGroup(name: string, voucherType: string): string {
@@ -121,7 +120,8 @@ function collectMissingMasters(vouchers: ImportPreview["vouchers"]): MissingMast
           kind: "stock-item",
           name: stockItemName,
           unit: item?.unit ?? "",
-          productCode: item ? stockItemCodeFromInvoice(item) : "",
+          productCode: item?.product_code?.trim() ?? "",
+          hsnCode: item?.hsn_code?.trim() ?? "",
         });
         continue;
       }
@@ -1635,7 +1635,8 @@ function ImportPreviewPanel({
                                             kind: "stock-item",
                                             name: item.stock_item,
                                             unit: item.unit,
-                                            productCode: stockItemCodeFromInvoice(item),
+                                            productCode: item.product_code?.trim() ?? "",
+                                            hsnCode: item.hsn_code?.trim() ?? "",
                                             voucher,
                                             inventoryIndex: index,
                                           })}
@@ -1844,6 +1845,7 @@ function ImportPreviewPanel({
           initialName={stockItemToCreate.name}
           initialUnit={stockItemToCreate.unit}
           initialProductCode={stockItemToCreate.productCode}
+          initialHsnCode={stockItemToCreate.hsnCode}
           onClose={() => setStockItemToCreate(null)}
           onResult={(result, what) => {
             setStockItemToCreate(null);

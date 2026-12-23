@@ -24,6 +24,7 @@ const EMPTY: Values = {
   unit: "",
   category: "",
   product_code: "",
+  hsn_code: "",
   opening_balance: "0",
   opening_rate: "0",
   is_simple: true,
@@ -62,6 +63,7 @@ export function CatalogMasterDialog({
   initialParent,
   initialUnit,
   initialProductCode,
+  initialHsnCode,
   onClose,
   onResult,
   onCreated,
@@ -75,6 +77,7 @@ export function CatalogMasterDialog({
   initialParent?: string;
   initialUnit?: string;
   initialProductCode?: string;
+  initialHsnCode?: string;
   onClose: () => void;
   onResult: (result: MutationResult, what: string) => void;
   onCreated?: (name: string) => void;
@@ -157,6 +160,7 @@ export function CatalogMasterDialog({
       unit: String(master.unit ?? ""),
       category: String(master.category ?? ""),
       product_code: String(master.product_code ?? ""),
+      hsn_code: String(master.hsn_code ?? ""),
       is_simple: master.is_simple !== false,
       base_unit: String(master.base_unit ?? ""),
       additional_unit: String(master.additional_unit ?? ""),
@@ -171,11 +175,12 @@ export function CatalogMasterDialog({
       parent: !needsExistingParent || initialParent?.trim().toLowerCase() !== "primary" ? initialParent ?? "" : "",
       unit: initialUnit ?? "",
       product_code: initialProductCode ?? "",
+      hsn_code: initialHsnCode ?? "",
     });
     create.reset();
     createDependency.reset();
     update.reset();
-  }, [open, master, initialName, initialParent, initialUnit, initialProductCode, endpoint]); // reset when opening for a different master or import item
+  }, [open, master, initialName, initialParent, initialUnit, initialProductCode, initialHsnCode, endpoint]); // reset when opening for a different master or import item
 
   const set = (key: string, value: string | boolean) => setValues((current) => ({ ...current, [key]: value }));
 
@@ -294,6 +299,8 @@ export function CatalogMasterDialog({
       body.unit = selectedBaseUnit.name;
       const productCode = String(values.product_code).trim();
       if (productCode) body.product_code = productCode;
+      const hsnCode = String(values.hsn_code).trim();
+      if (hsnCode) body.hsn_code = hsnCode;
       const category = String(values.category).trim();
       if (category) body.category = category;
       if (!master) {
@@ -528,7 +535,7 @@ export function CatalogMasterDialog({
         ) : null}
         {endpoint === "stock-items" ? (
           <>
-            <FormField id="master-product-code" label="Product code / HSN (optional)">
+            <FormField id="master-product-code" label="Product code / Part No. (optional)">
               <Input
                 id="master-product-code"
                 value={String(values.product_code)}
@@ -536,7 +543,18 @@ export function CatalogMasterDialog({
                 maxLength={100}
               />
               <p className="text-xs text-muted-foreground">
-                When opened from an invoice, its product code is used first; HSN is the fallback. Tally saves this as PARTNO.
+                Saved as Tally PARTNO (must be unique across stock items). Leave blank if you only want to save an HSN code.
+              </p>
+            </FormField>
+            <FormField id="master-hsn-code" label="HSN code (optional)">
+              <Input
+                id="master-hsn-code"
+                value={String(values.hsn_code)}
+                onChange={(event) => set("hsn_code", event.target.value)}
+                maxLength={50}
+              />
+              <p className="text-xs text-muted-foreground">
+                Saved in Tally HSN details (HSNDETAILS.LIST). Multiple stock items can share the same HSN code.
               </p>
             </FormField>
             <FormField id="master-category" label="Stock category (optional)">

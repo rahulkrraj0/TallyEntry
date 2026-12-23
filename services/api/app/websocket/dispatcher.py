@@ -257,13 +257,14 @@ class ConnectorAdapter:
                     "unit": payload.get("unit") or "",
                     "category": payload.get("category") or "",
                     "product_code": payload.get("product_code") or "",
+                    "hsn_code": payload.get("hsn_code") or "",
                     "opening_balance": _decimal_str(payload.get("opening_balance") or 0, "opening_balance") if payload.get("opening_balance") is not None else "0",
                     "opening_rate": _decimal_str(payload.get("opening_rate") or 0, "opening_rate") if payload.get("opening_rate") is not None else "0",
                 }
             elif action == ACTION_STOCK_ITEM_UPDATE:
                 _require(payload, "target_name")
                 update = {"target_name": payload["target_name"]}
-                for k in ("name", "parent", "unit", "category", "product_code"):
+                for k in ("name", "parent", "unit", "category", "product_code", "hsn_code"):
                     if k in payload and payload[k] is not None:
                         update[k] = payload[k]
                 job["stock_item_update"] = update

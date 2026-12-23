@@ -107,6 +107,12 @@ public static class Validators
                 throw new ValidationException("VALIDATION_PRODUCT_CODE", "Product code is only supported for stock items.");
             Text(s.ProductCode, "Product code");
         }
+        if (!string.IsNullOrWhiteSpace(s.HsnCode))
+        {
+            if (s.Kind != "stock_item")
+                throw new ValidationException("VALIDATION_HSN_CODE", "HSN code is only supported for stock items.");
+            Text(s.HsnCode, "HSN code");
+        }
         if (s.BaseUnit != null && !(create && s.Kind == "unit" && s.IsSimple != false))
             Text(s.BaseUnit, "Base unit");
         if (s.Kind == "unit" && !string.IsNullOrWhiteSpace(s.OriginalName)) Text(s.OriginalName, "Original unit name");
@@ -130,7 +136,7 @@ public static class Validators
             throw new ValidationException("VALIDATION_REQUIRED", "Unit is required for a stock item.");
         if (!create && s.Name == null && s.Parent == null && s.Unit == null && s.Category == null &&
             s.OpeningBalance == null && s.OpeningRate == null && s.IsSimple == null && s.BaseUnit == null &&
-            s.OriginalName == null && s.AdditionalUnit == null && s.Conversion == null && s.DecimalPlaces == null && s.ProductCode == null)
+            s.OriginalName == null && s.AdditionalUnit == null && s.Conversion == null && s.DecimalPlaces == null && s.ProductCode == null && s.HsnCode == null)
             throw new ValidationException("VALIDATION_REQUIRED", "At least one master field must be changed.");
         if (s.OpeningRate < 0) throw new ValidationException("VALIDATION_AMOUNT", "Opening rate cannot be negative.");
     }
@@ -262,7 +268,12 @@ public static class TallyXmlBuilder
         if (!string.IsNullOrWhiteSpace(s.Category)) message.Add(new XElement("CATEGORY", s.Category));
         if (s.Kind == "stock_item")
         {
-            if (!string.IsNullOrWhiteSpace(s.ProductCode)) message.Add(new XElement("PARTNO", s.ProductCode));
+            if (!string.IsNullOrWhiteSpace(s.ProductCode)) message.Add(new XElement("PARTNO", s.ProductCode.Trim()));
+            if (!string.IsNullOrWhiteSpace(s.HsnCode))
+                message.Add(new XElement("HSNDETAILS.LIST",
+                    new XElement("APPLICABLEFROM", "20250401"),
+                    new XElement("HSNCODE", s.HsnCode.Trim()),
+                    new XElement("SRCOFHSNDETAILS", "Specify Details Here")));
             if (s.Unit != null) message.Add(new XElement("BASEUNITS", s.Unit));
             if (s.OpeningBalance != null && (action != "Create" || s.OpeningBalance.Value != 0m))
             {
@@ -715,8 +726,23 @@ public static class TallyResponseParser
     /// <summary>One dictionary per master, keyed by the lower-cased field names of the kind (missing fields are empty strings).</summary>
     public static IReadOnlyList<IReadOnlyDictionary<string, string>> ParseMasters(string xml, MasterKindInfo kind) =>
         Items(xml, kind.Element, out _)
-            .Select(e => (IReadOnlyDictionary<string, string>)kind.Fields.ToDictionary(f => f.ToLowerInvariant(), f => F(e, f)))
+            .Select(e => (IReadOnlyDictionary<string, string>)kind.Fields.ToDictionary(f => f.ToLowerInvariant(), f => MasterField(e, f)))
             .Where(r => r["name"].Length > 0).ToList();
+
+    private static string MasterField(XElement e, string field)
+    {
+        var direct = F(e, field);
+        if (direct.Length > 0) return direct;
+        if (field.Equals("MAILINGNAME", StringComparison.OrdinalIgnoreCase) ||
+            field.Equals("PARTNO", StringComparison.OrdinalIgnoreCase))
+            return e.Elements().FirstOrDefault(x => x.Name.LocalName == "MAILINGNAME.LIST")?
+                .Element("MAILINGNAME")?.Value.Trim() ?? "";
+        if (field.Equals("HSNDETAILS.HSNCODE", StringComparison.OrdinalIgnoreCase))
+            return e.Elements().Where(x => x.Name.LocalName == "HSNDETAILS.LIST")
+                .LastOrDefault(x => !string.IsNullOrWhiteSpace(x.Element("HSNCODE")?.Value))?
+                .Element("HSNCODE")?.Value.Trim() ?? "";
+        return "";
+    }
 
     private static decimal Dec(string? v) =>
         decimal.TryParse(v?.Trim().Replace(",", ""), NumberStyles.Number | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var d) ? d : 0m;

@@ -44,7 +44,7 @@ public static class MasterKinds
         new("group", "Group", "GROUP", ["NAME", "PARENT", "ISREVENUE", "ISDEEMEDPOSITIVE", "AFFECTSGROSSPROFIT", "RESERVEDNAME"]),
         new("ledger", "Ledger", "LEDGER", ["NAME", "PARENT", "OPENINGBALANCE", "CLOSINGBALANCE"]),
         new("stock_group", "Stock Group", "STOCKGROUP", ["NAME", "PARENT"]),
-        new("stock_item", "Stock Item", "STOCKITEM", ["NAME", "PARENT", "CATEGORY", "PARTNO", "BASEUNITS", "OPENINGBALANCE", "OPENINGVALUE", "OPENINGRATE", "CLOSINGBALANCE", "CLOSINGVALUE", "CLOSINGRATE"]),
+        new("stock_item", "Stock Item", "STOCKITEM", ["NAME", "PARENT", "CATEGORY", "PARTNO", "MAILINGNAME", "HSNDETAILS.HSNCODE", "BASEUNITS", "OPENINGBALANCE", "OPENINGVALUE", "OPENINGRATE", "CLOSINGBALANCE", "CLOSINGVALUE", "CLOSINGRATE"]),
         new("stock_category", "Stock Category", "STOCKCATEGORY", ["NAME"]),
         new("unit", "Unit", "UNIT", ["NAME", "ORIGINALNAME", "ISSIMPLEUNIT", "BASEUNITS", "ADDITIONALUNITS", "CONVERSION", "DECIMALPLACES"]),
         new("godown", "Godown", "GODOWN", ["NAME", "PARENT"]),
@@ -74,7 +74,8 @@ public sealed record MasterMutationSpec(
     string? AdditionalUnit = null,
     decimal? Conversion = null,
     int? DecimalPlaces = null,
-    string? ProductCode = null);
+    string? ProductCode = null,
+    string? HsnCode = null);
 /// <summary>IsParty marks the party (debtor/creditor) line; bill allocations are only valid on that ledger line.</summary>
 public sealed record VoucherLine(string Ledger, decimal Amount, bool IsDebit, bool IsParty = false, string? BillRef = null,
                                  IReadOnlyList<VoucherBillAllocation>? BillAllocations = null, bool IsInventoryAccounting = false);

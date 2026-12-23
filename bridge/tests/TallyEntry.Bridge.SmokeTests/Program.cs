@@ -23,12 +23,13 @@ await T("Tally.ERP 9 -> ERP9 XML adapter, XML only", async () => { using var e =
 await T("Unknown product is rejected (not blindly trusted)", async () => { using var e = new Env("SomeOtherServer 1.0"); await Throws<BridgeException>(() => e.Factory.ResolveAsync(e.Ep, ct), "TALLY_UNSUPPORTED_PRODUCT"); });
 await T("Cloud wire parses catalog create into a constrained Bridge master operation", async () =>
 {
-    using var json = JsonDocument.Parse("""{"id":"job-1","idempotency_key":"key-1","operation":"create_stock_item","company_guid":"guid-demo","company_name":"Demo Co","stock_item":{"name":"Widget","parent":"Finished Goods","unit":"Nos","category":"Hardware","product_code":"620429","opening_balance":"2","opening_rate":"5.25"}}""");
+    using var json = JsonDocument.Parse("""{"id":"job-1","idempotency_key":"key-1","operation":"create_stock_item","company_guid":"guid-demo","company_name":"Demo Co","stock_item":{"name":"Widget","parent":"Finished Goods","unit":"Nos","category":"Hardware","product_code":"SKU-1","hsn_code":"620429","opening_balance":"2","opening_rate":"5.25"}}""");
     var job = CloudWire.ParseJob(json.RootElement);
     Eq(job.Operation, JobOperation.CreateMaster, "operation");
     Eq(job.Master?.Kind, "stock_item", "kind");
     Eq(job.Master?.OpeningBalance, 2m, "opening quantity");
-    Eq(job.Master?.ProductCode, "620429", "product code");
+    Eq(job.Master?.ProductCode, "SKU-1", "product code");
+    Eq(job.Master?.HsnCode, "620429", "hsn code");
     await Task.CompletedTask;
 });
 await T("Cloud wire parses top-level stock category creation", async () =>
@@ -42,13 +43,19 @@ await T("Cloud wire parses top-level stock category creation", async () =>
 });
 await T("Master import XML uses only the fixed stock item element and expected fields", async () =>
 {
-    var body = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", new("stock_item", Name: "Widget", Parent: "Finished Goods", Unit: "Nos", OpeningBalance: 2m, OpeningRate: 5.25m, ProductCode: "620429")));
+    var body = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", new("stock_item", Name: "Widget", Parent: "Finished Goods", Unit: "Nos", OpeningBalance: 2m, OpeningRate: 5.25m, ProductCode: "SKU-1", HsnCode: "620429")));
     var item = body.Descendants("STOCKITEM").Single();
     Eq((string?)item.Attribute("ACTION"), "Create", "action");
     Eq(item.Element("PARENT")?.Value, "Finished Goods", "stock group parent");
     Eq(item.Element("BASEUNITS")?.Value, "Nos", "base unit");
-    Eq(item.Element("PARTNO")?.Value, "620429", "product code");
+    Eq(item.Element("PARTNO")?.Value, "SKU-1", "product code");
+    Eq(item.Element("HSNDETAILS.LIST")?.Element("HSNCODE")?.Value, "620429", "hsn code");
+    Eq(item.Element("HSNDETAILS.LIST")?.Element("APPLICABLEFROM")?.Value, "20250401", "hsn applicable from");
+    Eq(item.Element("HSNDETAILS.LIST")?.Element("SRCOFHSNDETAILS")?.Value, "Specify Details Here", "hsn source");
     Eq(item.Element("OPENINGVALUE")?.Value, "10.50", "opening value");
+    var hsnOnly = XDocument.Parse(TallyXmlBuilder.CreateMaster("Demo Co", new("stock_item", Name: "SOCKS IN DOZ", Parent: "", Unit: "DOZ", HsnCode: "6115"))).Descendants("STOCKITEM").Single();
+    Is(hsnOnly.Element("PARTNO") is null, "hsn-only stock item must not write PARTNO");
+    Eq(hsnOnly.Element("HSNDETAILS.LIST")?.Element("HSNCODE")?.Value, "6115", "hsn-only stock item writes HSNCODE");
     await Task.CompletedTask;
 });
 await T("Stock category creation uses an empty parent for a top-level category", async () =>
@@ -118,6 +125,34 @@ await T("Stock item duplicate is rejected before import", async () =>
         () => adapter.CreateMasterAsync(e.Ep, Env.Co.Name, new("stock_item", Name: "DAPNFL", Parent: "", Unit: "BAG"), ct),
         "TALLY_MASTER_ALREADY_EXISTS");
     Eq(e.Mock.ImportRequests, 0, "duplicate stock item create must not be sent");
+});
+await T("Stock item duplicate PARTNO is rejected clearly before import (including MAILINGNAME.LIST)", async () =>
+{
+    const string existingXml = """
+        <ENVELOPE><BODY><DATA><COLLECTION>
+          <STOCKITEM NAME="Socks">
+            <MAILINGNAME.LIST TYPE="String"><MAILINGNAME TYPE="String">6115</MAILINGNAME></MAILINGNAME.LIST>
+            <BASEUNITS>box</BASEUNITS>
+            <HSNDETAILS.LIST><APPLICABLEFROM>20250401</APPLICABLEFROM><HSNCODE>6115</HSNCODE></HSNDETAILS.LIST>
+          </STOCKITEM>
+        </COLLECTION></DATA></BODY></ENVELOPE>
+        """;
+    var parsed = TallyResponseParser.ParseMasters(existingXml, MasterKinds.Find("stock_item")!).Single();
+    Eq(parsed["partno"], "6115", "MAILINGNAME fallback for PARTNO");
+    Eq(parsed["mailingname"], "6115", "MAILINGNAME parsed from list");
+    Eq(parsed["hsndetails.hsncode"], "6115", "HSNCODE parsed from HSNDETAILS.LIST");
+
+    using var e = new Env();
+    e.Mock.SeedMaster(Env.Co.Name, "STOCKITEM", ("NAME", "Socks"), ("BASEUNITS", "box"), ("PARTNO", "6115"));
+    var (adapter, _) = await e.Factory.ResolveAsync(e.Ep, ct);
+    var err = await Throws<TallyRejectedException>(
+        () => adapter.CreateMasterAsync(e.Ep, Env.Co.Name, new("stock_item", Name: "SOCKS IN DOZ", Parent: "", Unit: "DOZ", ProductCode: "6115"), ct),
+        "TALLY_STOCK_PARTNO_DUPLICATE");
+    Is(err.Message.Contains("Socks") && err.Message.Contains("6115"), "error message should name conflicting stock item and code");
+    Eq(e.Mock.ImportRequests, 0, "duplicate PARTNO create must not be sent");
+    // Same HSN code in HsnCode (without ProductCode) must be allowed.
+    await adapter.CreateMasterAsync(e.Ep, Env.Co.Name, new("stock_item", Name: "SOCKS IN DOZ", Parent: "", Unit: "DOZ", HsnCode: "6115"), ct);
+    Eq(e.Mock.ImportRequests, 1, "shared HSN code must succeed");
 });
 await T("Top-level stock group creation does not require the nonexistent Primary stock group", async () =>
 {

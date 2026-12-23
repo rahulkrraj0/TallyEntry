@@ -45,6 +45,7 @@ class StockItemOut(BaseModel):
     parent: str
     category: str
     product_code: str = ""
+    hsn_code: str = ""
     unit: str
     opening: StockPosition
     closing: StockPosition
@@ -91,6 +92,7 @@ class MasterCreate(BaseModel):
     unit: str = ""
     category: str = ""
     product_code: str | None = Field(default=None, max_length=100)
+    hsn_code: str | None = Field(default=None, max_length=50)
     opening_balance: Decimal = Decimal("0")
     opening_rate: Decimal = Decimal("0")
     is_simple: bool = True
@@ -109,6 +111,7 @@ class MasterUpdate(BaseModel):
     unit: str | None = None
     category: str | None = None
     product_code: str | None = Field(default=None, max_length=100)
+    hsn_code: str | None = Field(default=None, max_length=50)
     is_simple: bool | None = None
     base_unit: str | None = None
     original_name: str | None = None
