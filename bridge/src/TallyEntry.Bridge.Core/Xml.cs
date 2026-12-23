@@ -484,7 +484,8 @@ public static class TallyXmlBuilder
 
     public static string UpdateVoucher(string company, VoucherInfo existing, VoucherSpec s)
     {
-        if (string.IsNullOrWhiteSpace(existing.MasterId))
+        var masterId = (existing.MasterId ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(masterId))
             throw new ValidationException("VOUCHER_UPDATE_KEY_MISSING", "Tally did not return the voucher MASTERID required to safely alter it.");
         var origDate = (existing.Date ?? "").Trim().Replace("-", "");
         if (origDate.Length != 8)
@@ -492,16 +493,16 @@ public static class TallyXmlBuilder
         var v = XElement.Parse(CreateVoucher(company, s)).Descendants("VOUCHER").Single();
         v.SetAttributeValue("ACTION", "Alter");
         v.SetAttributeValue("TAGNAME", "MASTERID");
-        v.SetAttributeValue("TAGVALUE", existing.MasterId);
+        v.SetAttributeValue("TAGVALUE", masterId);
         v.SetAttributeValue("DATE", origDate);
         v.SetAttributeValue("VCHTYPE", existing.VoucherType);
-        if (!string.IsNullOrWhiteSpace(existing.RemoteId))
-            v.SetAttributeValue("REMOTEID", existing.RemoteId);
+        // Do NOT send REMOTEID on Alter: TallyPrime 7.2 switches to remote-sync matching and creates a duplicate voucher instead of altering by MASTERID.
+        v.Attribute("REMOTEID")?.Remove();
         if (!string.IsNullOrWhiteSpace(existing.VchKey))
             v.SetAttributeValue("VCHKEY", existing.VchKey);
         if (!string.IsNullOrWhiteSpace(existing.Guid))
             v.AddFirst(new XElement("GUID", existing.Guid));
-        v.AddFirst(new XElement("MASTERID", existing.MasterId));
+        v.AddFirst(new XElement("MASTERID", masterId));
         return BuildVoucherImport(company, v);
     }
 

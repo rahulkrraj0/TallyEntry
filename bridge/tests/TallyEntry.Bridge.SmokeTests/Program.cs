@@ -445,15 +445,17 @@ await T("Voucher update XML identifies the voucher by MASTERID + DATE and alters
     Eq((string?)voucher.Attribute("TAGNAME"), "MASTERID", "tag name");
     Eq((string?)voucher.Attribute("TAGVALUE"), "42", "tag value");
     Eq((string?)voucher.Attribute("DATE"), "20261117", "original date");
-    Eq((string?)voucher.Attribute("REMOTEID"), "original-remote-id", "original remote id");
+    Eq(voucher.Attribute("REMOTEID"), null, "must omit REMOTEID on Alter or TallyPrime 7.2 creates a duplicate");
     Eq((string?)voucher.Attribute("VCHKEY"), "vch-key-42", "Tally voucher key");
     Eq((string?)voucher.Attribute("OBJVIEW"), "Accounting Voucher View", "view");
     Eq(voucher.Element("GUID")?.Value, "voucher-guid", "guid");
     Eq(voucher.Element("MASTERID")?.Value, "42", "master id");
     Eq(voucher.Element("DATE")?.Value, "20261117", "date");
-    var noRemote = XDocument.Parse(TallyXmlBuilder.UpdateVoucher("Demo Co", existing with { RemoteId = "", VchKey = "" }, Env.Sales("WEB-0001"))).Descendants("VOUCHER").Single();
-    Eq((string?)noRemote.Attribute("TAGNAME"), "MASTERID", "still uses MASTERID without REMOTEID");
-    Eq(noRemote.Attribute("REMOTEID"), null, "omits blank REMOTEID");
+    var trimmed = XDocument.Parse(TallyXmlBuilder.UpdateVoucher("Demo Co", existing with { MasterId = " 42 ", RemoteId = "x", VchKey = "" }, Env.Sales("WEB-0001"))).Descendants("VOUCHER").Single();
+    Eq((string?)trimmed.Attribute("TAGNAME"), "MASTERID", "still uses MASTERID without REMOTEID");
+    Eq((string?)trimmed.Attribute("TAGVALUE"), "42", "trims MASTERID whitespace");
+    Eq(trimmed.Element("MASTERID")?.Value, "42", "trims MASTERID element whitespace");
+    Eq(trimmed.Attribute("REMOTEID"), null, "omits REMOTEID even when existing voucher has one");
     await Throws<ValidationException>(() => Task.Run(() => TallyXmlBuilder.UpdateVoucher("Demo Co",
         existing with { MasterId = "" }, Env.Sales("WEB-0001"))), "VOUCHER_UPDATE_KEY_MISSING");
     await Throws<ValidationException>(() => Task.Run(() => TallyXmlBuilder.UpdateVoucher("Demo Co",
