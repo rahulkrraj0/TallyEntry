@@ -699,6 +699,7 @@ await T("Voucher with a prior duplicate-producing update is blocked under new id
     {
         Id = "prior-duplicate", IdempotencyKey = "prior-duplicate", Operation = JobOperation.UpdateVoucher,
         CompanyGuid = Env.Co.Guid, VoucherGuid = guid, ErrorCode = "TALLY_UPDATE_CREATED_DUPLICATE",
+        UpdateStrategy = JobProcessorStrategy.CurrentVoucherUpdate,
         State = JobState.ManualReview
     });
     var job = new BridgeJob
@@ -710,6 +711,29 @@ await T("Voucher with a prior duplicate-producing update is blocked under new id
     Eq(result.State, JobState.ManualReview, "job state");
     Eq(result.ErrorCode, "VOUCHER_UPDATE_BLOCKED_AFTER_DUPLICATE", "error code");
     Eq(e.Mock.ImportRequests, 0, "no import was sent");
+});
+await T("Voucher blocked by a legacy pre-v1.0.15 REMOTEID duplicate can be updated with the current strategy", async () =>
+{
+    using var e = new Env();
+    var guid = e.Mock.SeedVoucherWithLines("Demo Co", "Sales", "S-LEGACY", "20261117",
+        new MockVoucherExtra(Entries: [("ABC Traders", -1180m), ("Sales Account", 1000m), ("Output GST", 180m)]),
+        remoteId: "original-remote-id");
+    e.Store.Save(new BridgeJob
+    {
+        Id = "legacy-dup", IdempotencyKey = "legacy-dup", Operation = JobOperation.UpdateVoucher,
+        CompanyGuid = Env.Co.Guid, VoucherGuid = guid, ErrorCode = "TALLY_UPDATE_CREATED_DUPLICATE",
+        UpdateStrategy = "",
+        State = JobState.ManualReview
+    });
+    var job = new BridgeJob
+    {
+        Id = "job-update-unblocked", IdempotencyKey = "update-unblocked", Operation = JobOperation.UpdateVoucher,
+        CompanyGuid = Env.Co.Guid, CompanyName = Env.Co.Name, Endpoint = e.Ep, VoucherGuid = guid, Voucher = Env.Sales("UNBLOCKED-REF")
+    };
+    var result = await e.Proc.ProcessAsync(job, ct);
+    Eq(result.State, JobState.Succeeded, "legacy duplicate block lifted for fixed strategy");
+    Eq(e.Mock.ImportRequests, 1, "one alter sent");
+    Eq(e.Mock.VoucherCount("Demo Co"), 1, "no duplicate created");
 });
 await T("Connection dropped BEFORE processing -> Uncertain -> not found -> Failed -> retry -> exactly one voucher", async () => { using var e = new Env(); e.Mock.SeedVoucher("Demo Co", "Sales", "UNRELATED-1"); e.Mock.QueueFault(Fault.DropBeforeProcessing); var j = await e.Proc.ProcessAsync(e.VJob("u2", "WEB-0021"), ct); Eq(j.State, JobState.Uncertain, "state"); var r = await e.Proc.ProcessAsync(e.VJob("u2", "WEB-0021"), ct); Eq(r.State, JobState.Failed, "after reconcile"); Eq(r.ErrorCode, "NOT_FOUND_SAFE_TO_RETRY", "code"); var rr = await e.Proc.RetryAsync("u2", ct); Eq(rr.State, JobState.Succeeded, "retry"); Eq(e.Mock.VoucherCount("Demo Co"), 2, "vouchers"); });
 await T("Request timeout -> Uncertain, later reconciled (voucher did exist)", async () => { using var e = new Env(timeoutSec: 1); e.Mock.SlowMs = 2500; e.Mock.QueueFault(Fault.SlowAfterProcessing); var j = await e.Proc.ProcessAsync(e.VJob("u3", "WEB-0022"), ct); Eq(j.State, JobState.Uncertain, "state"); Eq(j.ErrorCode, "TRANSPORT_TIMEOUT", "code"); var r = await e.Proc.ProcessAsync(e.VJob("u3", "WEB-0022"), ct); Eq(r.State, JobState.Succeeded, "reconciled"); Eq(e.Mock.VoucherCount("Demo Co"), 1, "vouchers"); });

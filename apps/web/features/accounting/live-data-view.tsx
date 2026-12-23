@@ -255,7 +255,7 @@ export function LiveDataView({ path, title, initialSearch = "" }: { path: string
       setPendingMutation(null);
       void query.refetch();
     } else if (job.status === "UNCERTAIN") {
-      showToast(`⚠ ${pendingMutation.what} — still uncertain; check Tally before retrying`, true);
+      showToast(`⚠ ${pendingMutation.what} — ${job.error ? job.error : "still uncertain; check Tally before retrying"}`, true);
     } else {
       showToast(`… ${pendingMutation.what} — waiting for Tally confirmation`, true);
     }

@@ -8,8 +8,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("TallyEntry Bridge")]
 [assembly: AssemblyCompany("TallyEntry")]
 [assembly: AssemblyProduct("TallyEntry Bridge")]
-[assembly: AssemblyVersion("1.0.15.0")]
-[assembly: AssemblyFileVersion("1.0.15.0")]
+[assembly: AssemblyVersion("1.0.16.0")]
+[assembly: AssemblyFileVersion("1.0.16.0")]
 
 internal static class Program
 {

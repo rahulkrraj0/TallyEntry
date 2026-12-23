@@ -19,6 +19,7 @@ public sealed class BridgeJob
     public string? VoucherType { get; set; }
     public string? VoucherGuid { get; set; }
     public string? VoucherRemoteId { get; set; }
+    public string UpdateStrategy { get; set; } = "";
     public MasterMutationSpec? Master { get; set; }
     public JobState State { get; set; } = JobState.Queued;
     public int Attempts { get; set; }
@@ -30,6 +31,12 @@ public sealed class BridgeJob
     public int ReconcileAttempts { get; set; }
     public DateTimeOffset? NextReconcileAt { get; set; }
     public List<string> History { get; set; } = new();
+}
+
+public static class JobProcessorStrategy
+{
+    // Bump when UpdateVoucher XML matching changes so duplicates caused by an older broken strategy do not permanently lock vouchers.
+    public const string CurrentVoucherUpdate = "masterid_no_remoteid_v2";
 }
 
 public static class JobStateMachine
@@ -203,11 +210,14 @@ public sealed class JobProcessor(IJobStore store, AdapterFactory factory, TrustP
             if (job.Endpoint == null) throw new PolicyException("NO_ENDPOINT", "Job has no resolved Tally endpoint.");
             policy.EnsureHost(job.Endpoint);
             PreValidate(job); // validate BEFORE touching Tally
+            if (job.Operation == JobOperation.UpdateVoucher)
+                job.UpdateStrategy = JobProcessorStrategy.CurrentVoucherUpdate;
             if (job.Operation == JobOperation.UpdateVoucher
                 && store.All().Any(previous => previous.Operation == JobOperation.UpdateVoucher
                     && previous.CompanyGuid == job.CompanyGuid
                     && string.Equals(previous.VoucherGuid, job.VoucherGuid, StringComparison.OrdinalIgnoreCase)
-                    && previous.ErrorCode == "TALLY_UPDATE_CREATED_DUPLICATE"))
+                    && previous.ErrorCode == "TALLY_UPDATE_CREATED_DUPLICATE"
+                    && previous.UpdateStrategy == JobProcessorStrategy.CurrentVoucherUpdate))
                 throw new TallyRejectedException("VOUCHER_UPDATE_BLOCKED_AFTER_DUPLICATE",
                     "A previous update for this voucher created a duplicate. Verify the voucher in Tally; no update was sent.");
         }
