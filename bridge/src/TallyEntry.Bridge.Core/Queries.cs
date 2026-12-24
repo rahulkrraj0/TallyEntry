@@ -217,6 +217,16 @@ public sealed class BridgeQueries(ConnectorConfig config, AdapterFactory factory
 
             bool Eq(string a, string? b) => string.Equals(a.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
             IEnumerable<VoucherDetail> f = rows;
+            if (q.From is { } fromDate)
+            {
+                var fromIso = fromDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+                f = f.Where(v => v.Date.Length >= 10 && string.Compare(v.Date, fromIso, StringComparison.Ordinal) >= 0);
+            }
+            if (q.To is { } toDate)
+            {
+                var toIso = toDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+                f = f.Where(v => v.Date.Length >= 10 && string.Compare(v.Date, toIso, StringComparison.Ordinal) <= 0);
+            }
             if (q.Types is { Count: > 0 }) f = f.Where(v => q.Types.Any(t => Eq(v.VoucherType, t)));
             if (q.Ledger != null) f = f.Where(v => v.Entries.Any(e => Eq(e.Ledger, q.Ledger)) || Eq(v.Party, q.Ledger));
             if (q.StockItem != null) f = f.Where(v => v.Inventory.Any(i => Eq(i.StockItem, q.StockItem)));

@@ -598,6 +598,15 @@ public static class TallyXmlBuilder
             filters.Add("TEVTypeMatch");
             msg.Add(new XElement("SYSTEM", new XAttribute("TYPE", "Formulae"), new XAttribute("NAME", "TEVTypeMatch"), expr));
         }
+        if (q.From is not null || q.To is not null)
+        {
+            var clauses = new List<string>();
+            if (q.From is { } df) clauses.Add("$Date >= $$Date:\"" + Ymd(df) + "\"");
+            if (q.To is { } dt) clauses.Add("$Date <= $$Date:\"" + Ymd(dt) + "\"");
+            filters.Add("TEDateRange");
+            msg.Add(new XElement("SYSTEM", new XAttribute("TYPE", "Formulae"), new XAttribute("NAME", "TEDateRange"),
+                string.Join(" AND ", clauses)));
+        }
         if (q.Guid != null && SafeGuid.IsMatch(q.Guid))
         {
             filters.Add("TEGuidMatch");

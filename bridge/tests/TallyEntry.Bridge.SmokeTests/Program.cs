@@ -1317,6 +1317,26 @@ await T("Vouchers: filter by type / ledger / stock item / guid / period, ordered
     Eq((await q.ListVouchersAsync(Env.Co.Guid, new(null, null, Guid: g1), 100, 0, ct)).Vouchers.Single().Number, "S-1", "guid filter (mock ignores it: matched client-side)");
     Is(e.Mock.LastExportBody!.Contains("TEGuidMatch"), "guid filter is also offered to Tally");
     var win = await q.ListVouchersAsync(Env.Co.Guid, new(new DateOnly(2026, 11, 5), new DateOnly(2026, 11, 16)), 100, 0, ct); Eq(string.Join(",", win.Vouchers.Select(v => v.Number)), "S-3,S-2", "period");
+    var dateFormula = XDocument.Parse(TallyXmlBuilder.VoucherDetails("Demo Co", new(new DateOnly(2026, 10, 28), new DateOnly(2026, 10, 31))))
+        .Descendants("SYSTEM").Single(x => (string?)x.Attribute("NAME") == "TEDateRange").Value;
+    Is(dateFormula.Contains("$$Date:\"20261028\"") && dateFormula.Contains("$$Date:\"20261031\""), "TDL date range filter must be emitted for TallyPrime");
+    var fromOnlyFormula = XDocument.Parse(TallyXmlBuilder.VoucherDetails("Demo Co", new(new DateOnly(2026, 10, 28), null)))
+        .Descendants("SYSTEM").Single(x => (string?)x.Attribute("NAME") == "TEDateRange").Value;
+    Is(fromOnlyFormula.Contains("$$Date:\"20261028\"") && !fromOnlyFormula.Contains("<="), "from-only TDL date filter");
+    var toOnlyFormula = XDocument.Parse(TallyXmlBuilder.VoucherDetails("Demo Co", new(null, new DateOnly(2026, 10, 31))))
+        .Descendants("SYSTEM").Single(x => (string?)x.Attribute("NAME") == "TEDateRange").Value;
+    Is(toOnlyFormula.Contains("$$Date:\"20261031\"") && !toOnlyFormula.Contains(">="), "to-only TDL date filter");
+    // Even if Tally ignores SVFROMDATE/SVTODATE and returns out-of-range vouchers, client-side filtering must exclude them.
+    e.Mock.ReadResponseOverride = id => id == "TEVoucherDetails"
+        ? "<ENVELOPE><BODY><DATA><COLLECTION>" +
+          "<VOUCHER><GUID>g-in</GUID><MASTERID>1</MASTERID><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERNUMBER>IN-1</VOUCHERNUMBER><DATE>20261029</DATE><AMOUNT>-100.00</AMOUNT></VOUCHER>" +
+          "<VOUCHER><GUID>g-old</GUID><MASTERID>2</MASTERID><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERNUMBER>OLD-1</VOUCHERNUMBER><DATE>20260401</DATE><AMOUNT>-100.00</AMOUNT></VOUCHER>" +
+          "<VOUCHER><GUID>g-new</GUID><MASTERID>3</MASTERID><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERNUMBER>NEW-1</VOUCHERNUMBER><DATE>20261223</DATE><AMOUNT>-100.00</AMOUNT></VOUCHER>" +
+          "</COLLECTION></DATA></BODY></ENVELOPE>"
+        : null;
+    var filtered = await q.ListVouchersAsync(Env.Co.Guid, new(new DateOnly(2026, 10, 28), new DateOnly(2026, 10, 31)), 100, 0, ct);
+    Eq(string.Join(",", filtered.Vouchers.Select(v => v.Number)), "IN-1", "client-side date filter excludes out-of-range vouchers");
+    e.Mock.ReadResponseOverride = null;
     var p2 = await q.ListVouchersAsync(Env.Co.Guid, new(null, null), 2, 2, ct); Eq(p2.Total, 4, "total ignores paging"); Eq(string.Join(",", p2.Vouchers.Select(v => v.Number)), "S-2,S-1", "page 2");
     Eq((await q.ListVouchersAsync(Env.Co.Guid, new(null, null), 100000, 0, ct)).Limit, 500, "limit capped");
     await Throws<ValidationException>(() => q.ListVouchersAsync(Env.Co.Guid, new(null, null), 10, -1, ct), "QUERY_INVALID"); });
