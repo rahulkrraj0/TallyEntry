@@ -600,9 +600,11 @@ public static class TallyXmlBuilder
         }
         if (q.From is not null || q.To is not null)
         {
+            // Use numeric YYYYMMDD arithmetic instead of $$Date:"..." because TallyPrime 7.2 mis-parses some dates (e.g. 20261224, 20261130) to empty date.
+            const string numDate = "($$YearOfDate:$Date * 10000 + $$MonthOfDate:$Date * 100 + $$DayOfDate:$Date)";
             var clauses = new List<string>();
-            if (q.From is { } df) clauses.Add("$Date >= $$Date:\"" + Ymd(df) + "\"");
-            if (q.To is { } dt) clauses.Add("$Date <= $$Date:\"" + Ymd(dt) + "\"");
+            if (q.From is { } df) clauses.Add($"{numDate} >= {Ymd(df)}");
+            if (q.To is { } dt) clauses.Add($"{numDate} <= {Ymd(dt)}");
             filters.Add("TEDateRange");
             msg.Add(new XElement("SYSTEM", new XAttribute("TYPE", "Formulae"), new XAttribute("NAME", "TEDateRange"),
                 string.Join(" AND ", clauses)));

@@ -459,7 +459,7 @@ namespace TallyEntry.Bridge.Manager
     //   { "version": "1.0.2", "url": "https://<same host>/bridge/TallyEntryBridge-Setup.exe", "sha256": "<64 hex>" }
     public static class Updater
     {
-        public const string CurrentVersion = "1.0.18";
+        public const string CurrentVersion = "1.0.19";
 
         public static string ManifestUrl(string website)
         {

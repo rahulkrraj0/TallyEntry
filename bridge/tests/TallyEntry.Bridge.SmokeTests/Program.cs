@@ -1319,13 +1319,14 @@ await T("Vouchers: filter by type / ledger / stock item / guid / period, ordered
     var win = await q.ListVouchersAsync(Env.Co.Guid, new(new DateOnly(2026, 11, 5), new DateOnly(2026, 11, 16)), 100, 0, ct); Eq(string.Join(",", win.Vouchers.Select(v => v.Number)), "S-3,S-2", "period");
     var dateFormula = XDocument.Parse(TallyXmlBuilder.VoucherDetails("Demo Co", new(new DateOnly(2026, 10, 28), new DateOnly(2026, 10, 31))))
         .Descendants("SYSTEM").Single(x => (string?)x.Attribute("NAME") == "TEDateRange").Value;
-    Is(dateFormula.Contains("$$Date:\"20261028\"") && dateFormula.Contains("$$Date:\"20261031\""), "TDL date range filter must be emitted for TallyPrime");
+    Is(dateFormula.Contains("$$YearOfDate:$Date") && dateFormula.Contains(">= 20261028") && dateFormula.Contains("<= 20261031"), "numeric TDL date range filter must be emitted for TallyPrime");
+    Is(!dateFormula.Contains("$$Date:\""), "must not use $$Date string parsing which breaks on valid dates in TallyPrime 7.2");
     var fromOnlyFormula = XDocument.Parse(TallyXmlBuilder.VoucherDetails("Demo Co", new(new DateOnly(2026, 10, 28), null)))
         .Descendants("SYSTEM").Single(x => (string?)x.Attribute("NAME") == "TEDateRange").Value;
-    Is(fromOnlyFormula.Contains("$$Date:\"20261028\"") && !fromOnlyFormula.Contains("<="), "from-only TDL date filter");
+    Is(fromOnlyFormula.Contains(">= 20261028") && !fromOnlyFormula.Contains("<="), "from-only numeric TDL date filter");
     var toOnlyFormula = XDocument.Parse(TallyXmlBuilder.VoucherDetails("Demo Co", new(null, new DateOnly(2026, 10, 31))))
         .Descendants("SYSTEM").Single(x => (string?)x.Attribute("NAME") == "TEDateRange").Value;
-    Is(toOnlyFormula.Contains("$$Date:\"20261031\"") && !toOnlyFormula.Contains(">="), "to-only TDL date filter");
+    Is(toOnlyFormula.Contains("<= 20261031") && !toOnlyFormula.Contains(">="), "to-only numeric TDL date filter");
     // Even if Tally ignores SVFROMDATE/SVTODATE and returns out-of-range vouchers, client-side filtering must exclude them.
     e.Mock.ReadResponseOverride = id => id == "TEVoucherDetails"
         ? "<ENVELOPE><BODY><DATA><COLLECTION>" +
