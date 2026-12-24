@@ -144,8 +144,8 @@ class TypeTotal(BaseModel):
 
 class RegisterOut(BaseModel):
     kind: str
-    from_date: date
-    to_date: date
+    from_date: date | None = None
+    to_date: date | None = None
     items: list[VoucherSummary]
     monthly: list[MonthTotal]
     total_amount: Decimal
@@ -156,8 +156,8 @@ class RegisterOut(BaseModel):
 
 
 class DaybookOut(BaseModel):
-    from_date: date
-    to_date: date
+    from_date: date | None = None
+    to_date: date | None = None
     items: list[VoucherSummary]
     totals_by_type: list[TypeTotal]
     total_amount: Decimal
@@ -186,8 +186,8 @@ class StockReportGroup(BaseModel):
 
 
 class StockReportOut(BaseModel):
-    from_date: date
-    to_date: date
+    from_date: date | None = None
+    to_date: date | None = None
     groups: list[StockReportGroup]
     total_closing_value: Decimal
     notes: list[str]

@@ -29,6 +29,13 @@ FAMILIES: dict[str, str] = {
 }
 
 
+def optional_period(start: date | None, end: date | None) -> tuple[date | None, date | None]:
+    """No dates -> unfiltered (all entries, newest first). Any supplied dates are validated and passed through."""
+    if start is not None and end is not None and start > end:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "'from' must not be after 'to'")
+    return start, end
+
+
 def resolve_period(start: date | None, end: date | None, today: date | None = None) -> tuple[date, date]:
     """No dates -> the last 31 days. One date -> a sensible partner for it. Never an open-ended scan of the whole book."""
     today = today or date.today()
@@ -107,7 +114,7 @@ async def list_vouchers(
     limit: int = 100,
     offset: int = 0,
 ) -> s.VoucherPageOut:
-    start, end = resolve_period(start, end)
+    start, end = optional_period(start, end)
     wanted = list(types or [])
     if family:
         wanted = await family_type_names(ctx, FAMILIES[family])

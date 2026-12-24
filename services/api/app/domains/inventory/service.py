@@ -9,7 +9,7 @@ from app.domains.inventory import schemas as s
 from app.domains.masters.catalog import service as catalog
 from app.domains.masters.catalog.schemas import StockItemOut
 from app.domains.shared.reads import fetch_all_vouchers, fetch_masters
-from app.domains.vouchers.service import _date, resolve_period
+from app.domains.vouchers.service import _date, optional_period
 
 ZERO = Decimal("0")
 NO_GODOWN = "(No godown)"
@@ -61,7 +61,7 @@ async def valuation(ctx, *, search, group, as_on: date | None, limit: int, offse
 
 
 async def movement_lines(
-    ctx: CompanyContext, start: date, end: date, *, item: str | None = None, godown: str | None = None, direction: str | None = None
+    ctx: CompanyContext, start: date | None, end: date | None, *, item: str | None = None, godown: str | None = None, direction: str | None = None
 ) -> list[s.MovementLine]:
     """Stock lines of live vouchers in the period. Cancelled and optional vouchers do not move stock, so they are left out."""
     vouchers = await fetch_all_vouchers(ctx, start=start, end=end, stock_item=item, include_entries=True)
@@ -105,7 +105,7 @@ def unit_totals(lines: list[s.MovementLine]) -> list[s.UnitTotals]:
 
 
 async def movements(ctx, *, start, end, item, godown, direction, limit: int, offset: int) -> s.MovementsOut:
-    start, end = resolve_period(start, end)
+    start, end = optional_period(start, end)
     if direction not in (None, "in", "out"):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "direction must be 'in' or 'out'")
     lines = await movement_lines(ctx, start, end, item=item, godown=godown, direction=direction)
@@ -116,7 +116,7 @@ async def movements(ctx, *, start, end, item, godown, direction, limit: int, off
 
 
 async def godowns(ctx, *, start, end) -> s.GodownsOut:
-    start, end = resolve_period(start, end)
+    start, end = optional_period(start, end)
     masters = await fetch_masters(ctx, "godown")
     lines = await movement_lines(ctx, start, end)
     by_godown: dict[str, list[s.MovementLine]] = defaultdict(list)

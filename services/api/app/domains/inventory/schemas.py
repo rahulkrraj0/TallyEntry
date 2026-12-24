@@ -77,8 +77,8 @@ class UnitTotals(BaseModel):
 
 
 class MovementsOut(BaseModel):
-    from_date: date
-    to_date: date
+    from_date: date | None = None
+    to_date: date | None = None
     items: list[MovementLine]
     totals_by_unit: list[UnitTotals]
     total: int
@@ -96,7 +96,7 @@ class GodownLine(BaseModel):
 
 
 class GodownsOut(BaseModel):
-    from_date: date
-    to_date: date
+    from_date: date | None = None
+    to_date: date | None = None
     basis: str
     godowns: list[GodownLine]

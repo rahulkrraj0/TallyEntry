@@ -21,7 +21,7 @@ from app.domains.reports import schemas as s
 from app.domains.shared.group_tree import GroupTree
 from app.domains.shared.reads import fetch_all_vouchers, fetch_masters
 from app.domains.shared.tally_values import ZERO, Balance, balance_from_dr_positive, balance_from_tally, parse_amount
-from app.domains.vouchers.service import _date, family_type_names, list_vouchers, resolve_period, to_summary
+from app.domains.vouchers.service import _date, family_type_names, list_vouchers, optional_period, resolve_period, to_summary
 
 PERIOD_NOTE = (
     "Balances are evaluated by Tally for the requested period. When no dates are given Tally uses its current period."
@@ -252,7 +252,7 @@ async def ledger_report(ctx, *, ledger: str, start, end, limit: int = 100, offse
 
 async def ledger_statement(ctx, *, ledger: str, start, end) -> s.StatementOut:
     """Build the complete opening-to-closing statement used by ledger CSV exports."""
-    start, end = resolve_period(start, end)
+    start, end = optional_period(start, end)
     # Never send SVFROMDATE on ledger master reads: TallyPrime 7.2 hangs at 100% CPU.
     rows = await fetch_masters(ctx, "ledger", end=end)
     match = next((row for row in rows if row.get("name", "").casefold() == ledger.strip().casefold()), None)
@@ -281,7 +281,7 @@ async def ledger_statement(ctx, *, ledger: str, start, end) -> s.StatementOut:
 
 async def books(ctx, *, groups: list[str], start, end) -> s.BooksOut:
     """Build cash/bank books from ledger-filtered reads to keep Tally exports small."""
-    start, end = resolve_period(start, end)
+    start, end = optional_period(start, end)
     # Never send SVFROMDATE on ledger master reads: TallyPrime 7.2 hangs at 100% CPU.
     rows = await fetch_masters(ctx, "ledger", end=end)
     tree = GroupTree(await fetch_masters(ctx, "group"))
@@ -337,7 +337,7 @@ def _is_live(v: dict) -> bool:
 async def register(ctx, *, family: str, start, end, limit: int, offset: int) -> s.RegisterOut:
     from app.domains.vouchers.service import FAMILIES
 
-    start, end = resolve_period(start, end)
+    start, end = optional_period(start, end)
     names = await family_type_names(ctx, FAMILIES[family])
     vouchers = await fetch_all_vouchers(ctx, start=start, end=end, types=names, include_entries=False)
     live = [v for v in vouchers if _is_live(v)]
@@ -355,11 +355,8 @@ async def register(ctx, *, family: str, start, end, limit: int, offset: int) -> 
 async def daybook(ctx, *, day: date | None, start, end, limit: int, offset: int) -> s.DaybookOut:
     if day:
         start = end = day
-    elif start is None and end is None:
-        start = end = date.today()
-    start, end = resolve_period(start, end) if start is None or end is None else (start, end)
-    if start > end:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "'from' must not be after 'to'")
+    else:
+        start, end = optional_period(start, end)
     vouchers = await fetch_all_vouchers(ctx, start=start, end=end, include_entries=False)
     live = [v for v in vouchers if _is_live(v)]
     types: dict[str, list[Decimal]] = defaultdict(list)
@@ -378,7 +375,7 @@ async def daybook(ctx, *, day: date | None, start, end, limit: int, offset: int)
 async def stock_report(ctx, *, start, end) -> s.StockReportOut:
     from app.domains.inventory.service import movement_lines
 
-    start, end = resolve_period(start, end)
+    start, end = optional_period(start, end)
     items = await stock_items(ctx, end)
     moves = await movement_lines(ctx, start, end)
     flow: dict[str, dict[str, Decimal]] = defaultdict(lambda: {"in": ZERO, "out": ZERO})

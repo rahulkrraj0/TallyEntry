@@ -113,8 +113,8 @@ class VoucherPageOut(BaseModel):
     total: int
     limit: int
     offset: int
-    from_date: date
-    to_date: date
+    from_date: date | None = None
+    to_date: date | None = None
 
 
 class VoucherLineIn(BaseModel):
